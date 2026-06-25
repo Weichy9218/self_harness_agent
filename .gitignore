@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+.pytest_cache/
+
+# generated artifacts (keep the dirs, not their contents)
+workspace/traces/*
+workspace/reports/*
+!workspace/traces/.gitkeep
+!workspace/reports/.gitkeep
+
+# run logs
+workspace/*.log

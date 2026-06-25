@@ -1,0 +1,19 @@
+[project]
+name = "self_harness_agent"
+version = "0.1.0"
+description = "No-leak step-level self-harness agent: clean substrate for harness-model co-evolution."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["self_harness_agent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
