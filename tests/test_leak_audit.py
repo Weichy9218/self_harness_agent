@@ -41,7 +41,7 @@ def test_clean_text_passes(text):
 
 
 def test_audit_marks_leaky_trajectory_ineligible():
-    traj = Trajectory(game="2048", harness_id="h0plus", actor_model="x", seed=0)
+    traj = Trajectory(game="2048", harness_id="h1", actor_model="x", seed=0)
     traj.steps.append(StepRecord(
         index=0, obs_state={}, legal_actions=["up"],
         messages=[{"role": "user", "content": "Recommended action: up"}],
@@ -56,7 +56,7 @@ def test_audit_marks_leaky_trajectory_ineligible():
 
 
 def test_clean_episode_is_eligible():
-    traj = run_episode(make_game("2048"), make_harness("h0plus"),
+    traj = run_episode(make_game("2048"), make_harness("h1"),
                        RandomStubModel(seed=1), seed=7, max_steps=20)
     assert traj.leak_hits == []
     assert traj.eligible_for_rl is True

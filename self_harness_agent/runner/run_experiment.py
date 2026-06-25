@@ -1,6 +1,6 @@
-"""CLI: the Phase-1 experiment — raw vs H0+ on the same game, seeds, and model.
+"""CLI: the Phase-1 experiment — h0 vs h1 vs h2 on the same game, seeds, and model.
 
-Runs both harness conditions over identical seeds and writes per-condition traces plus
+Runs every harness condition over identical seeds and writes per-condition traces plus
 a side-by-side comparison report (scores + trajectory-quality + leak facts).
 
 Example:
@@ -16,7 +16,7 @@ import os
 
 from .play_episode import run
 
-CONDITIONS = ["raw", "h0plus"]
+CONDITIONS = ["h0", "h1", "h2"]
 
 
 def main():
@@ -43,7 +43,7 @@ def main():
         json.dump(comparison, f, ensure_ascii=False, indent=2)
 
     # Compact console summary.
-    print(f"\n=== {args.game}: raw vs h0plus ({args.episodes} eps, model={args.model}) ===")
+    print(f"\n=== {args.game}: {' vs '.join(CONDITIONS)} ({args.episodes} eps, model={args.model}) ===")
     keys = ["mean_score", "mean_reward", "solve_rate", "mean_invalid_per_episode",
             "eligible_for_rl_rate", "leak_rate", "contaminated_rate"]
     header = f"{'metric':28s}" + "".join(f"{c:>12s}" for c in CONDITIONS)

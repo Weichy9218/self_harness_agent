@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from .base import Harness, ParsedAction
-from .h0plus import H0Plus
-from .no_harness import NoHarness
+from .h0 import H0
+from .h1 import H1
+from .h2 import H2
 
 _REGISTRY = {
-    "raw": NoHarness,
-    "h0plus": H0Plus,
+    "h0": H0,
+    "h1": H1,
+    "h2": H2,
 }
 
 

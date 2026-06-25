@@ -1,6 +1,6 @@
-"""H0+ harness: a simple, non-substitutive scaffold.
+"""H1 — a simple, non-substitutive scaffold (the former "H0+").
 
-Relative to the raw baseline, H0+ adds only *guidance and exposure*:
+Relative to the raw baseline H0, H1 adds only *guidance and exposure*:
   - a plain-language statement of the game rules (facts, not strategy),
   - a state summary (score, step count, game-specific progress facts),
   - the currently-legal action subset,
@@ -8,8 +8,10 @@ Relative to the raw baseline, H0+ adds only *guidance and exposure*:
   - an explicit output-format instruction to ease parsing.
 
 It deliberately contains NO recommended action, best move, planner output, oracle, or
-ranked move list. `leak_audit` asserts this on the injected text. This is "H0+": the
-seed scaffold a meta-harness later evolves, kept thin and learnable on purpose.
+ranked move list. `leak_audit` asserts this on the injected text. H1 is the seed
+scaffold a meta-harness later evolves, kept thin and learnable on purpose. The
+`_RULES`/`_state_summary`/`_history_text` helpers are module-level so H2 can reuse the
+exact same factual exposure and add only an output-side reasoning method on top.
 """
 
 from __future__ import annotations
@@ -60,8 +62,8 @@ def _history_text(history: list[dict], k: int = 3) -> str:
     return "; ".join(f"step {h['step']}: {h['action']} -> reward {h['reward']:g}" for h in recent)
 
 
-class H0Plus(Harness):
-    harness_id = "h0plus"
+class H1(Harness):
+    harness_id = "h1"
     exposes_legal_actions = True
 
     def build_messages(self, game: Game, obs: Observation, history: list[dict]) -> list[dict]:

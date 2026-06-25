@@ -1,4 +1,4 @@
-"""Concurrent driver for the real raw-vs-H0+ experiment.
+"""Concurrent driver for the real h0-vs-h1-vs-h2 experiment.
 
 The per-episode loop is synchronous HTTP, so a single stream leaves the GPU idle. This
 driver fans out many (game, condition, episode) jobs across a thread pool; the vLLM
@@ -26,7 +26,7 @@ from ..model import ModelClient
 from ..trace_schema import Trajectory, save_jsonl
 
 DEFAULT_MAX_STEPS = {"2048": 30, "sokoban": 25, "tetris": 30}
-CONDITIONS = ["raw", "h0plus"]
+CONDITIONS = ["h0", "h1", "h2"]
 
 _print_lock = threading.Lock()
 _counter = {"done": 0}
@@ -50,12 +50,12 @@ def _run_one(game_name, condition, seed, max_steps, max_tokens, temperature, tot
         _counter["done"] += 1
         n = _counter["done"]
         if traj is not None:
-            print(f"[{n}/{total}] {game_name:8s} {condition:7s} seed={seed} "
+            print(f"[{n}/{total}] {game_name:8s} {condition:3s} seed={seed} "
                   f"steps={traj.num_steps} score={traj.total_score:g} "
                   f"rl={traj.eligible_for_rl} invalid={traj.invalid_action_count} "
                   f"leak={len(traj.leak_hits)}", flush=True)
         else:
-            print(f"[{n}/{total}] {game_name:8s} {condition:7s} seed={seed} ERROR {error}",
+            print(f"[{n}/{total}] {game_name:8s} {condition:3s} seed={seed} ERROR {error}",
                   flush=True)
     return (game_name, condition, traj)
 
@@ -116,7 +116,7 @@ def main():
     metrics_keys = ["n_episodes", "mean_score", "mean_reward", "solve_rate",
                     "mean_invalid_per_episode", "eligible_for_rl_rate", "leak_rate",
                     "contaminated_rate"]
-    print("\n================ REAL raw vs h0plus ================", flush=True)
+    print("\n============ REAL h0 vs h1 vs h2 ============", flush=True)
     for g in games:
         print(f"\n--- {g} ---")
         print(f"{'metric':26s}" + "".join(f"{c:>12s}" for c in CONDITIONS))

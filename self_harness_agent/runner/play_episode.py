@@ -2,11 +2,11 @@
 
 Examples:
     # offline smoke with the deterministic stub (no API):
-    python -m self_harness_agent.runner.play_episode --game 2048 --harness h0plus \
+    python -m self_harness_agent.runner.play_episode --game 2048 --harness h1 \
         --model stub:random --episodes 3 --out workspace/traces/smoke.jsonl
 
     # real Qwen via local vLLM (set SHA_MODEL_* env first):
-    python -m self_harness_agent.runner.play_episode --game 2048 --harness raw \
+    python -m self_harness_agent.runner.play_episode --game 2048 --harness h0 \
         --model "$SHA_MODEL_NAME" --episodes 50
 """
 
@@ -54,7 +54,7 @@ def run(game_name, harness_id, model_spec, episodes, seed_base, max_steps, out_p
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--game", required=True)
-    p.add_argument("--harness", default="h0plus")
+    p.add_argument("--harness", default="h1")
     p.add_argument("--model", default="stub:random",
                    help="stub:first | stub:random | <served model name>")
     p.add_argument("--episodes", type=int, default=5)

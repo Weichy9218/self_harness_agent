@@ -15,7 +15,7 @@ ALLOWED_SOURCES = {"model", "parse_repair"}
 @pytest.mark.parametrize("model_name", ["stub:first", "stub:random"])
 def test_episode_is_clean_and_eligible(name, model_name):
     model = StubModel() if model_name == "stub:first" else RandomStubModel(seed=2)
-    traj = run_episode(make_game(name), make_harness("h0plus"), model, seed=11, max_steps=30)
+    traj = run_episode(make_game(name), make_harness("h1"), model, seed=11, max_steps=30)
 
     assert traj.num_steps >= 1
     assert traj.actor_model == model.describe()
@@ -42,7 +42,7 @@ class _GarbageModel:
 
 @pytest.mark.parametrize("name", GAMES)
 def test_no_substitution_on_unparseable_output(name):
-    traj = run_episode(make_game(name), make_harness("h0plus"),
+    traj = run_episode(make_game(name), make_harness("h1"),
                        _GarbageModel(), seed=4, max_steps=10)
     # The loop must NOT have invented a legal action to keep going.
     assert traj.invalid_action_count >= 1
@@ -54,7 +54,7 @@ def test_no_substitution_on_unparseable_output(name):
 
 
 def test_history_grows_across_steps():
-    # h0plus surfaces recent outcomes; ensure multi-step episodes actually progress.
-    traj = run_episode(make_game("tetris"), make_harness("h0plus"),
+    # h1 surfaces recent outcomes; ensure multi-step episodes actually progress.
+    traj = run_episode(make_game("tetris"), make_harness("h1"),
                        RandomStubModel(seed=3), seed=9, max_steps=25)
     assert traj.num_steps >= 2
