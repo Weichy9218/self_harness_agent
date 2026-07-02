@@ -55,6 +55,6 @@ def test_no_substitution_on_unparseable_output(name):
 
 def test_history_grows_across_steps():
     # h1 surfaces recent outcomes; ensure multi-step episodes actually progress.
-    traj = run_episode(make_game("tetris"), make_harness("h1"),
+    traj = run_episode(make_game("sokoban"), make_harness("h1"),
                        RandomStubModel(seed=3), seed=9, max_steps=25)
     assert traj.num_steps >= 2

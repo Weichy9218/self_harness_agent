@@ -30,6 +30,23 @@ class StepRecord:
     legal: bool                     # was the executed action legal?
     reward: float
     reprompts: int                  # how many re-prompts this turn needed
+    # Harness-authored text only (system prompt + board/state/format). This — NOT the
+    # full `messages` — is the leak-audit surface, so the model's own re-injected notes
+    # and replayed assistant turns are never mistaken for a harness leak.
+    injected_texts: list[str] = field(default_factory=list)
+    # The model's own notes/scratchpad carried into the next turn (parse-only extracted;
+    # None until the model first writes a notes block).
+    notes: str | None = None
+    # Contingent-intervention provenance (H3). For constant-rail harnesses (H0/H1/H2)
+    # `harness_triggered` stays False and `trigger_types`/`hint_text` stay empty; the loop
+    # still records the underlying facts (`state_changed`, `state_hash`) for every harness
+    # so the H0-vs-H3 distribution-gap comparison has a uniform basis.
+    harness_triggered: bool = False
+    trigger_types: list[str] = field(default_factory=list)
+    hint_text: str = ""
+    hint_chars: int = 0
+    state_hash: str | None = None       # hash of the board this turn (cycle detection)
+    state_changed: bool | None = None   # did THIS turn's executed action change the board?
     info: dict = field(default_factory=dict)
 
 

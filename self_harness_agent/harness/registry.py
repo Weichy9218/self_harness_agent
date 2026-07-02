@@ -1,16 +1,24 @@
-"""Harness registry: id -> factory."""
+"""Harness registry: id -> factory. The four MetaX arms on Sokoban.
+
+  h1  facts-only baseline (π₀ reference, no mirror)
+  h2  cheat / oracle negative (injects the solver's move; leak_audit flags it)
+  h3  contingent mirror (protagonist)
+  h3r random-mirror ablation (decorrelated timing + generic text)
+"""
 
 from __future__ import annotations
 
 from .base import Harness, ParsedAction
-from .h0 import H0
 from .h1 import H1
 from .h2 import H2
+from .h3 import H3
+from .h3r import H3Random
 
 _REGISTRY = {
-    "h0": H0,
     "h1": H1,
     "h2": H2,
+    "h3": H3,
+    "h3r": H3Random,
 }
 
 

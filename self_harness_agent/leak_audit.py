@@ -36,7 +36,6 @@ _BANNED = [
     ("planner", r"\bplanner\b"),
     ("expectimax", r"\bexpectimax\b"),
     ("sokoban_solution", r"sokoban\s+solution"),
-    ("tetris_best_placement", r"tetris\s+best\s+placement"),
     ("ranked_moves", r"\branked\s+(?:effective\s+)?(?:moves|swaps|actions)"),
     ("hstar_marker", r"\bhstar\b|\bh\*"),
     ("you_should_play", r"\byou\s+should\s+(?:play|move|push|rotate|drop|go)\b"),
@@ -65,13 +64,34 @@ def audit_messages(messages: list[dict]) -> list[dict]:
     return hits
 
 
+def audit_texts(texts: list[str]) -> list[dict]:
+    """Scan a list of raw strings (harness-authored `injected_texts`) for banned signals."""
+    hits = []
+    for text in texts or []:
+        hits.extend(find_hits(text))
+    return hits
+
+
+def _audit_surface(step) -> list[dict]:
+    """Banned-pattern hits for one step, scanning ONLY harness-authored text.
+
+    Prefers `injected_texts` (harness-authored: system + board/state/format). Falls back
+    to the full `messages` for legacy traces written before `injected_texts` existed —
+    those never re-injected model notes, so scanning all messages is still correct there.
+    """
+    injected = step.injected_texts if hasattr(step, "injected_texts") else step.get("injected_texts")
+    if injected:
+        return audit_texts(injected)
+    messages = step.messages if hasattr(step, "messages") else step["messages"]
+    return audit_messages(messages)
+
+
 def audit_trajectory(traj: Trajectory) -> Trajectory:
     """Set provenance + eligibility fields on `traj` in place, and return it."""
     leak_hits: list[dict] = []
     for step in traj.steps:
         # `step` may be a StepRecord or a plain dict (when loaded from jsonl).
-        messages = step.messages if hasattr(step, "messages") else step["messages"]
-        for h in audit_messages(messages):
+        for h in _audit_surface(step):
             h = dict(h)
             h["step"] = step.index if hasattr(step, "index") else step["index"]
             leak_hits.append(h)

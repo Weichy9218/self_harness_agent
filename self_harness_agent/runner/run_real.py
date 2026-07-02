@@ -25,8 +25,12 @@ from ..metrics import aggregate
 from ..model import ModelClient
 from ..trace_schema import Trajectory, save_jsonl
 
-DEFAULT_MAX_STEPS = {"2048": 30, "sokoban": 25, "tetris": 30}
-CONDITIONS = ["h0", "h1", "h2"]
+# Per-game step ceilings. A low ceiling caps runaway loops; a quick solve still ends early
+# ceiling every episode (mean_steps==30, i.e. truncated not naturally ended) and even
+# sokoban's deeper levels want room past the first few moves. A higher ceiling lets an
+# episode play out; it only *caps* runaway loops, so a quick win still ends early.
+DEFAULT_MAX_STEPS = {"sokoban": 25}
+CONDITIONS = ["h1", "h2", "h3", "h3r"]
 
 _print_lock = threading.Lock()
 _counter = {"done": 0}
@@ -62,25 +66,30 @@ def _run_one(game_name, condition, seed, max_steps, max_tokens, temperature, tot
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--games", default="2048,sokoban,tetris")
+    p.add_argument("--games", default="sokoban")
+    p.add_argument("--conditions", default=",".join(CONDITIONS),
+                   help="comma-separated subset of h0,h1,h2,h3 to run")
     p.add_argument("--episodes", type=int, default=12)
     p.add_argument("--workers", type=int, default=24)
     p.add_argument("--max-tokens", type=int, default=1024)
     p.add_argument("--temperature", type=float, default=0.7)
     p.add_argument("--seed-base", type=int, default=3000)
+    p.add_argument("--max-steps", type=int, default=0,
+                   help="override per-game step ceiling for ALL games (0 = use per-game DEFAULT_MAX_STEPS)")
     p.add_argument("--out-dir", default="workspace/reports/real")
     args = p.parse_args()
 
     games = [g.strip() for g in args.games.split(",") if g.strip()]
+    conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
     os.makedirs(args.out_dir, exist_ok=True)
 
     jobs = []
     for g in games:
-        for c in CONDITIONS:
+        for c in conditions:
             for i in range(args.episodes):
                 jobs.append((g, c, args.seed_base + i))
     total = len(jobs)
-    print(f"launching {total} episodes | games={games} conditions={CONDITIONS} "
+    print(f"launching {total} episodes | games={games} conditions={conditions} "
           f"episodes={args.episodes} workers={args.workers} "
           f"max_tokens={args.max_tokens} model={os.environ.get('SHA_MODEL_NAME')}",
           flush=True)
@@ -89,7 +98,8 @@ def main():
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = [
             ex.submit(_run_one, g, c, seed,
-                      DEFAULT_MAX_STEPS.get(g, 40), args.max_tokens, args.temperature, total)
+                      (args.max_steps or DEFAULT_MAX_STEPS.get(g, 40)),
+                      args.max_tokens, args.temperature, total)
             for (g, c, seed) in jobs
         ]
         for fut in as_completed(futs):
@@ -102,7 +112,7 @@ def main():
                   "games": {}}
     for g in games:
         comparison["games"][g] = {}
-        for c in CONDITIONS:
+        for c in conditions:
             trajs = grouped.get((g, c), [])
             if not trajs:
                 continue
@@ -112,28 +122,20 @@ def main():
     with open(os.path.join(args.out_dir, "comparison.json"), "w", encoding="utf-8") as f:
         json.dump(comparison, f, ensure_ascii=False, indent=2)
 
-    # Compact console table.
+    # Compact console table. The contingent-assist facts make H3's "help only when needed"
+    # visible next to reward, and the runaway rate tracks token-blowup failures.
     metrics_keys = ["n_episodes", "mean_score", "mean_reward", "solve_rate",
                     "mean_invalid_per_episode", "eligible_for_rl_rate", "leak_rate",
-                    "contaminated_rate"]
-    print("\n============ REAL h0 vs h1 vs h2 ============", flush=True)
+                    "contaminated_rate", "intervention_rate", "hint_char_ratio",
+                    "raw_output_explosion_rate", "no_progress_step_rate",
+                    "action_substitution_rate", "mean_raw_output_chars"]
+    print(f"\n============ REAL {' vs '.join(conditions)} ============", flush=True)
     for g in games:
         print(f"\n--- {g} ---")
-        print(f"{'metric':26s}" + "".join(f"{c:>12s}" for c in CONDITIONS))
+        print(f"{'metric':26s}" + "".join(f"{c:>12s}" for c in conditions))
         for k in metrics_keys:
             row = f"{k:26s}"
-            for c in CONDITIONS:
-                v = comparison["games"].get(g, {}).get(c, {}).get(k, float("nan"))
-                row += f"{v:12.3f}" if isinstance(v, (int, float)) else f"{str(v):>12s}"
-            print(row)
-        extra = []
-        if g == "2048":
-            extra = [("mean_max_tile", "2048")]
-        elif g == "tetris":
-            extra = [("mean_lines_cleared", "tetris")]
-        for k, _ in extra:
-            row = f"{k:26s}"
-            for c in CONDITIONS:
+            for c in conditions:
                 v = comparison["games"].get(g, {}).get(c, {}).get(k, float("nan"))
                 row += f"{v:12.3f}" if isinstance(v, (int, float)) else f"{str(v):>12s}"
             print(row)

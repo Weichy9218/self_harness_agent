@@ -15,3 +15,6 @@ workspace/reports/*
 
 # run logs
 workspace/*.log
+
+# local env
+.env
