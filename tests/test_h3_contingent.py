@@ -40,17 +40,21 @@ def test_h3_silent_without_signal(name):
 
 
 @pytest.mark.parametrize("name", GAMES)
-def test_h3_triggers_on_noop_and_is_clean(name):
-    """A no-op previous move fires a fact-only nudge that contains no banned signal."""
+def test_h3_triggers_on_looping_and_is_clean(name):
+    """A true loop (box unchanged for several turns + revisiting a state) fires a fact-only
+    self-check that contains no banned signal."""
     g = make_game(name)
     obs = g.reset(seed=5)
     h = make_harness("h3")
+    bt = "\n".join(obs.state["grid"])
+    hist = [{"step": i, "action": g.action_space[0], "reward": -0.1, "board_text": bt,
+             "notes": None, "state_hash": "x", "state_changed": False} for i in range(4)]
     sig = StepSignals(prev_action=g.action_space[0], prev_state_changed=False,
-                      no_progress_steps=1, prev_raw_len=200)
-    d = h.assist(g, obs, [{"step": 0}], sig)
+                      no_progress_steps=4, repeat_state=True, prev_raw_len=200)
+    d = h.assist(g, obs, hist, sig)
     assert d.triggered is True
-    assert "no_op" in d.trigger_types
-    assert d.hint  # non-empty fact-only nudge
+    assert "looping" in d.trigger_types
+    assert d.hint  # non-empty fact-only self-check
     # The nudge text is harness-authored → must be leak-clean.
     assert audit_texts([d.hint]) == []
 

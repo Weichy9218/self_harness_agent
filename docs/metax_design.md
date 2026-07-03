@@ -116,7 +116,7 @@ mirror 的过程本身就是 trigger internalization 的课程**（与 Internali
 `eligible_for_rl=eligible_for_sft=False`，从反面立住 on-policy 论点。**架构约束**：作弊求解器只存在于
 **harness**，绝不进 env（`games/api.py` 禁止 solver，`test_envs.py` AST 断言之）。
 
-> 任务可再加**任务专属镜子**档（如 sokoban 的 h3s），针对该任务的真实失败模式设计触发面——见载体文档。
+> h3 的**镜子内容依任务而定**：在 sokoban 上 h3 反射该任务真实失败模式（死锁/计划漂移/循环）的自检——见载体文档。
 
 ---
 

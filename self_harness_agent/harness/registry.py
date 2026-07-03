@@ -2,9 +2,8 @@
 
   h1  facts-only baseline (π₀ reference, no mirror)
   h2  cheat / oracle negative (injects the solver's move; leak_audit flags it)
-  h3  contingent GENERIC mirror (no-op / no-progress)
-  h3r random-mirror ablation (decorrelated timing + generic text)
-  h3s SOKOBAN-SPECIFIC mirror (box-fixation + deadlock + committed-subgoal notes)
+  h3  Sokoban strategic-metacognitive mirror (deadlock + looping; box–target–path self-checks)
+  h3r random/generic ablation of h3 (decorrelated timing + generic text + generic notes)
 """
 
 from __future__ import annotations
@@ -14,14 +13,12 @@ from .h1 import H1
 from .h2 import H2
 from .h3 import H3
 from .h3r import H3Random
-from .h3s import H3Sokoban
 
 _REGISTRY = {
     "h1": H1,
     "h2": H2,
     "h3": H3,
     "h3r": H3Random,
-    "h3s": H3Sokoban,
 }
 
 
