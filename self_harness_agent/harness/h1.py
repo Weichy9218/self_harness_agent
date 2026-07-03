@@ -42,12 +42,17 @@ def _sokoban_facts(obs: Observation) -> str:
     perception and differ ONLY in the mirror."""
     st = obs.state
     board = "\n".join(st["grid"])
+    player = tuple(st["player"])
+    targets = {tuple(t) for t in st["targets"]}
     on_target = obs.info.get("boxes_on_target")
     num_targets = obs.info.get("num_targets")
+    on_t = " (you are standing on a target)" if player in targets else ""
     return (
-        f"Board (row 0 = top, col 0 = left):\n{board}\n\n"
-        f"Coordinates (row, col), 0-indexed:\n"
-        f"- you (@) at {_coords([st['player']])}\n"
+        f"Board (row 0=top, col 0=left; '@'=you '$'=box '.'=target '*'=box-on-target "
+        f"'+'=you-on-target '#'=wall):\n{board}\n\n"
+        f"Coordinates (row, col), 0-indexed. Targets are FIXED goal squares: a square stays a "
+        f"target even while you or a box occupies it.\n"
+        f"- you (@) at {_coords([st['player']])}{on_t}\n"
         f"- boxes ($) at {_coords(st['boxes'])}\n"
         f"- targets (.) at {_coords(st['targets'])}\n"
         f"- boxes on target: {on_target} of {num_targets}"
