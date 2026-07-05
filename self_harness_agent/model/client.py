@@ -1,15 +1,20 @@
-"""Model client: a thin OpenAI-compatible chat client.
+"""Model client: a thin OpenAI-compatible chat client for the local vLLM endpoint.
 
-Targets the local Qwen3.5-9B vLLM endpoint (OpenAI-compatible, e.g.
-`http://localhost:18887/v1`) or any compatible gateway (`apihy`, OpenRouter, ...).
-Configuration comes from explicit args or these env vars:
-
-    SHA_MODEL_NAME      served model name (e.g. "tb2-qwen35-9b-lora-sft" or a base id)
+Configuration from explicit args or env vars:
+    SHA_MODEL_NAME      served model name (e.g. "qwen36-35b-a3b")
     SHA_MODEL_BASE_URL  OpenAI-compatible base url INCLUDING /v1
-    SHA_MODEL_API_KEY   api key (use any non-empty string for a keyless vLLM server)
+    SHA_MODEL_API_KEY   api key (any non-empty string for a keyless vLLM server)
 
-Implemented with the stdlib (urllib) so importing this module never requires a
-third-party HTTP dependency.
+Deterministic sampling (measurement fix, iter9). With temperature>0 and no seed, two
+identical-config runs disagree on ~30% of episodes (h1 flipped 18/60 outcomes run-to-run),
+so run-to-run sampling noise dwarfs any harness effect (~5/60) — the h1/h3/h3r/h2 comparison
+is then uninterpretable at n=10/level. Passing a per-call `seed` to vLLM makes each request
+reproducible: give every arm the SAME base seed for a given episode and, until a harness
+intervention changes the prompt, h1 and h3 produce the IDENTICAL trajectory — so a difference
+between arms is the harness, not the sampler. `seed` is derived as base + a monotonic call
+index so successive calls within an episode still differ.
+
+stdlib-only (urllib) so importing never needs a third-party HTTP dep.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ class ModelClient:
         max_tokens: int = 512,
         timeout: float = 120.0,
         retries: int = 3,
+        seed: int | None = None,
     ) -> None:
         self.model = model or os.environ.get("SHA_MODEL_NAME", "")
         self.base_url = (base_url or os.environ.get("SHA_MODEL_BASE_URL", "")).rstrip("/")
@@ -39,6 +45,10 @@ class ModelClient:
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.retries = retries
+        # Base sampling seed for this episode (None = nondeterministic). Each generate() call
+        # uses seed + _call_index so calls within an episode differ but are reproducible.
+        self.seed = seed
+        self._call_index = 0
         if not self.model or not self.base_url:
             raise ValueError(
                 "ModelClient needs model and base_url (set SHA_MODEL_NAME / "
@@ -55,6 +65,9 @@ class ModelClient:
             "temperature": overrides.get("temperature", self.temperature),
             "max_tokens": overrides.get("max_tokens", self.max_tokens),
         }
+        if self.seed is not None:
+            payload["seed"] = self.seed + self._call_index
+            self._call_index += 1
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url=f"{self.base_url}/chat/completions",

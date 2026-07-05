@@ -1,58 +1,44 @@
-"""H3 — the Sokoban strategic-metacognitive mirror (protagonist).
+"""H3 — the Sokoban strategic-metacognitive mirror (protagonist), rewritten iter4, hardened iter8.
 
-Lesson from iter1/iter2 (docs/sokoban.md): a GENERIC "you didn't move, re-read" mirror does
-nothing here, because Sokoban's failure is not mere looping — it is PLAN-DRIFT and IRREVERSIBLE
-MISTAKES. So H3's reflection is instantiated to Sokoban's real strategy, framed as self-check
-QUESTIONS the model must answer in its own tokens (it guides thinking; it never gives the move).
+A RARE, DECISIVE, distribution-preserving mirror on top of H1's exact base I/O:
+  - Base I/O is byte-for-byte H1 (same system prompt, same facts, free reasoning).
+  - Deadlock detection is a sound LOCAL axis-lock test: a box off-target pinned against a
+    wall on an axis with no target on its locked line can never reach a target.
+  - Looping detection flags a genuine cycle (state revisit while stuck), not mere box immobility.
+  - On untriggered steps H3 == H1 exactly.
 
-Three core Sokoban metacognitions (the design spine):
+iter8 fixes (from the iter7 rerun trace audit; docs/sokoban.md). The old H3 collapsed levels
+H1 solved (L2), by two spam pathologies that made the model fixate on a repeated paragraph and
+thrash to max_steps (seed 3014):
+  1. DEADLOCK re-announced every turn. Dedup silenced only when *every* box was unchanged, so
+     moving a DIFFERENT box re-armed the hint for an already-stuck box (~15x/episode). Fix: fire
+     only for boxes that NEWLY entered the frozen set this turn (diff vs the previous board).
+  2. Once a box is PERMANENTLY frozen the branch is lost, yet the looping trigger then fired
+     every other turn (its prev-step-only dedup broke across silent steps). Fix: (a) once a
+     deadlock has been announced and a box is still frozen, stay SILENT — nothing recovers a dead
+     box, more talk only causes thrash; (b) looping requires a real state revisit and fires at
+     most ONCE per stuck run (checked over the turns since a box last moved, not just last step).
 
-  1. What you must model is the BOX–TARGET–PATH relationship, not your own position. The only
-     real progress is a BOX reaching a target; moving the player is not progress.
-  2. Every push can change solvability, so audit deadlock / reachability BEFORE and AFTER a push
-     (a box shoved to a wall/corner off-target can never reach any target).
-  3. If the box structure has not changed for a while, or you keep working the same local region,
-     you are probably not thinking — you are looping.
-
-Triggers (fire only at meaningful moments, to stay a small perturbation, not a constant rail):
-  - deadlock:  a box is cornered off-target (irreversible failure) — always worth flagging.
-  - looping:   no box moved for K turns AND you are revisiting a state you have seen (true cycle),
-               or you have gone very long (>=K_hard) with no box moving.
-
-Notes protocol (model's own tokens; harness authors only the empty slots):
-  MAP  — which box goes to which target, and the rough path.
-  NEXT — the box you push next, its direction, and the square you must stand on to make it.
-  SAFETY — before that push: would it corner the box, block another box, or cut off your access?
-
-Contract unchanged: no recommended/best move (leak_audit stays clean — the text is questions,
-never "you should push X"); non-substitution intact; on untriggered steps H3 == H1 facts.
+Contract unchanged: no recommended/best move (leak_audit stays clean); non-substitution intact.
 """
 
 from __future__ import annotations
 
 from ..games.api import Game, Observation
 from .base import AssistDecision, Harness, StepSignals
-from .h1 import _SOKOBAN_RULES, _history_text, _sokoban_facts
+from .h1 import (
+    _base_system_text,
+    _carried_notes_line,
+    _history_text,
+    _sokoban_facts,
+)
 
-# Looping thresholds: turns with no box movement before we treat it as a possible cycle, and a
-# hard cap after which we flag regardless of state-revisit (very stuck).
+# Consecutive no-box-move turns (with a real state revisit) before we call it a stuck loop.
 _BOX_FIXATION_TURNS = 3
-_BOX_FIXATION_HARD = 6
 
-_NOTES_HINTS = (
-    "MAP: which box (coords) goes to which target (coords), and the rough path it takes\n"
-    "NEXT: the box you push next, the direction, and the square you must stand on to push it "
-    "(the cell on the side OPPOSITE the push direction)\n"
-    "SAFETY: before that push — would it shove the box against a wall/into a corner off-target, "
-    "block another box, or cut off your own access? (if yes, choose a different push)"
-)
-_NOTES_TEMPLATE = (
-    "<notes>\n"
-    "MAP: ...\n"
-    "NEXT: ...\n"
-    "SAFETY: ...\n"
-    "</notes>"
-)
+
+def _box_config(obs: Observation) -> frozenset:
+    return frozenset((int(r), int(c)) for r, c in obs.state["boxes"])
 
 
 def _boxes_from_board(board_text: str) -> frozenset:
@@ -66,7 +52,7 @@ def _boxes_from_board(board_text: str) -> frozenset:
 
 def _box_fixation_turns(obs: Observation, history: list[dict]) -> int:
     """Consecutive recent turns whose box configuration equals the current one (no box moved)."""
-    cur = frozenset(tuple(b) for b in obs.state["boxes"])
+    cur = _box_config(obs)
     n = 0
     for h in reversed(history):
         bt = h.get("board_text")
@@ -76,21 +62,53 @@ def _box_fixation_turns(obs: Observation, history: list[dict]) -> int:
     return n
 
 
-def _cornered_boxes(obs: Observation) -> list[tuple]:
-    """Off-target boxes wedged in a corner (walls on two perpendicular sides) — a dead end."""
-    grid = obs.state["grid"]
-    walls = {(r, c) for r, row in enumerate(grid) for c, ch in enumerate(row) if ch == "#"}
-    targets = {tuple(t) for t in obs.state["targets"]}
+def _axis_lock(walls: set, targets: set, boxes: list) -> list[tuple]:
+    """Off-target boxes FROZEN by axis-lock: a wall immediately left or right blocks the
+    horizontal push square -> the box is locked to its column, reachable only by targets in that
+    column; symmetric for a wall above/below and its row. SOUND (never a false positive);
+    subsumes the corner case (pinned on both axes)."""
+    target_cols = {c for _, c in targets}
+    target_rows = {r for r, _ in targets}
     dead = []
-    for b in obs.state["boxes"]:
-        r, c = int(b[0]), int(b[1])
+    for r, c in boxes:
         if (r, c) in targets:
             continue
-        vert = (r - 1, c) in walls or (r + 1, c) in walls
-        horiz = (r, c - 1) in walls or (r, c + 1) in walls
-        if vert and horiz:
+        h_pinned = (r, c - 1) in walls or (r, c + 1) in walls
+        v_pinned = (r - 1, c) in walls or (r + 1, c) in walls
+        if h_pinned and v_pinned:
+            dead.append((r, c))
+        elif h_pinned and c not in target_cols:
+            dead.append((r, c))
+        elif v_pinned and r not in target_rows:
             dead.append((r, c))
     return dead
+
+
+def _frozen_boxes(obs: Observation) -> list[tuple]:
+    grid = obs.state["grid"]
+    walls = {(r, c) for r, row in enumerate(grid) for c, ch in enumerate(row) if ch == "#"}
+    targets = {(int(r), int(c)) for r, c in obs.state["targets"]}
+    return _axis_lock(walls, targets, [(int(b[0]), int(b[1])) for b in obs.state["boxes"]])
+
+
+def _frozen_from_board(board_text: str | None) -> set:
+    """Recompute the frozen set from a rendered board, to diff against the previous turn so we
+    announce a box only the turn it NEWLY freezes. '#'=wall, '.'/'+'=target, '$'=box, '*'=both."""
+    if not board_text:
+        return set()
+    walls, targets, boxes = set(), set(), []
+    for r, row in enumerate(board_text.splitlines()):
+        for c, ch in enumerate(row):
+            if ch == "#":
+                walls.add((r, c))
+            elif ch in ".+":
+                targets.add((r, c))
+            elif ch == "$":
+                boxes.append((r, c))
+            elif ch == "*":
+                targets.add((r, c))
+                boxes.append((r, c))
+    return set(_axis_lock(walls, targets, boxes))
 
 
 class H3(Harness):
@@ -102,39 +120,46 @@ class H3(Harness):
     def assist(
         self, game: Game, obs: Observation, history: list[dict], signals: StepSignals
     ) -> AssistDecision:
-        triggers: list[str] = []
-        parts: list[str] = []
+        prev_bt = history[-1].get("board_text") if history else None
+        frozen_now = set(_frozen_boxes(obs))
 
-        dead = _cornered_boxes(obs)
-        if dead:
-            triggers.append("deadlock")
-            where = "; ".join(f"({r}, {c})" for r, c in dead)
-            parts.append(
-                f"Box at {where} is now cornered against walls and off-target — a cornered box "
-                f"can never be pushed out, so it can no longer reach any target. This branch may be "
-                f"unsolvable; reconsider which box and target you committed to."
+        # 1) DEADLOCK: announce each box the turn it NEWLY freezes, exactly once.
+        newly_frozen = frozen_now - _frozen_from_board(prev_bt)
+        if newly_frozen:
+            where = "; ".join(f"({r}, {c})" for r, c in sorted(newly_frozen))
+            hint = (
+                f"The box at {where} is now flat against a wall and off-target: it can no longer "
+                f"be pushed toward the row/column its target is on, so from here it can never reach "
+                f"any target. This branch is unsolvable — an earlier push put it there. Re-examine "
+                f"which box you commit to which target, and which pushes are irreversible, before "
+                f"you push."
             )
+            return AssistDecision(triggered=True, trigger_types=["deadlock"], hint=hint)
 
-        fix = _box_fixation_turns(obs, history)
-        looping = fix >= _BOX_FIXATION_HARD or (fix >= _BOX_FIXATION_TURNS and signals.repeat_state)
-        if looping:
-            triggers.append("looping")
-            parts.append(
-                f"No box has moved for {fix} turns and you are revisiting positions — you are "
-                f"moving the player, not making progress. In Sokoban the only real progress is a "
-                f"BOX reaching a target. Re-check: which box are you sending to which target and "
-                f"along what path? Are you on the side OPPOSITE the direction it must go, so a push "
-                f"moves it toward its target (and not into a wall or corner)?"
-            )
-
-        if not triggers:
+        # Dead branch: a box is permanently frozen and we already announced it. The level is lost;
+        # nothing recovers a dead box, so further nudges only make the model thrash to max_steps
+        # (iter7 seed 3014). The mirror has said the one true thing -> stay silent.
+        if frozen_now and any("deadlock" in (h.get("trigger_types") or []) for h in history):
             return AssistDecision()
 
-        legal = ", ".join(obs.legal_actions)
-        parts.append(f"Legal actions: {legal}. Decide your own next move.")
-        return AssistDecision(
-            triggered=True, trigger_types=triggers, hint=" ".join(parts), offer_notes=True
+        # 2) LOOPING: a real cycle (state revisit) with no box moving -> ONE nudge per stuck run.
+        #    "Stuck run" = the turns since a box last moved (== fix); firing once across it avoids
+        #    the every-other-turn spam the old prev-step-only dedup produced.
+        fix = _box_fixation_turns(obs, history)
+        recent_looping = (
+            any("looping" in (h.get("trigger_types") or []) for h in history[-fix:]) if fix else False
         )
+        if signals.repeat_state and fix >= _BOX_FIXATION_TURNS and not recent_looping:
+            hint = (
+                f"No box has moved for {fix} turns and you are revisiting positions you have "
+                f"already been in — you are moving the player in a loop, not a box. In Sokoban the "
+                f"only real progress is a BOX reaching a target. Which box are you sending to which "
+                f"target, along what path, and are you standing on the side OPPOSITE the way it must "
+                f"go so the push moves it toward the target rather than into a wall?"
+            )
+            return AssistDecision(triggered=True, trigger_types=["looping"], hint=hint)
+
+        return AssistDecision()
 
     def repair_note(self, parsed_action: str | None, game: Game, obs: Observation) -> str:
         legal = ", ".join(obs.legal_actions)
@@ -148,34 +173,21 @@ class H3(Harness):
             f"legal actions: {legal}. End with a line: Action: <action>."
         )
 
-    # ---- prompt construction -------------------------------------------------------
+    # ---- prompt construction (base I/O identical to H1; mirror is an appended paragraph) ----
 
-    def _system_text(self, game: Game, want_notes: bool) -> str:
-        vocab = ", ".join(game.action_space)
-        base = (
-            f"You are an agent playing Sokoban. Choose the action yourself each turn — the harness "
-            f"reflects facts about your own progress and asks you to check your plan; it never "
-            f"gives the move.\n"
-            f"Rules: {_SOKOBAN_RULES}\n"
-            f"Valid actions: {vocab}.\n"
-        )
-        if not want_notes:
-            return base + (
-                "Reason in at most 3 short lines, then end with a line in the exact form:\n"
-                "Action: <action>"
-            )
-        return base + (
-            "Keep a short plan so you do not lose track of it. Carry your previous plan forward and "
-            "UPDATE only what changed. Fill these slots (derive every value yourself):\n"
-            f"{_NOTES_HINTS}\n"
-            f"Write them as:\n{_NOTES_TEMPLATE}\n"
-            "Then end with one final line in the exact form:\nAction: <action>"
-        )
+    _ROLE_LINE = (
+        "You are an agent playing Sokoban. Choose the action yourself each turn — the harness "
+        "reflects facts about your own progress when you get stuck; it never gives the move."
+    )
 
-    def _current_user_text(
-        self, game: Game, obs: Observation, history: list[dict],
-        prev_notes: str | None, hint: str, want_notes: bool,
+    def _system_text(self, game: Game) -> str:
+        return _base_system_text(game, self._ROLE_LINE)
+
+    def _facts_hint_text(
+        self, obs: Observation, history: list[dict], hint: str
     ) -> str:
+        """Harness-authored user text — facts plus the contingent mirror hint. This IS the
+        leak surface (the hint must pass leak_audit); the carried <notes> are NOT here."""
         legal = ", ".join(obs.legal_actions)
         lines = [
             _sokoban_facts(obs),
@@ -183,16 +195,9 @@ class H3(Harness):
             f"Currently legal actions: {legal}",
             f"Recent outcomes: {_history_text(history)}",
         ]
-        if want_notes and prev_notes:
-            lines.append(f"\nYour plan from last turn (update it, do not start over):\n{prev_notes}")
         if hint:
             lines.append(f"\n{hint}")
-        tail = (
-            "Update your <notes>, then end with the line `Action: <action>`."
-            if want_notes
-            else "Reason briefly, then end with the line `Action: <action>`."
-        )
-        lines.append(f"\n{tail}")
+        lines.append("\nEnd with `Action: <action>` then a `<notes>...</notes>` line.")
         return "\n".join(lines)
 
     def build_messages(
@@ -200,25 +205,17 @@ class H3(Harness):
         assist: AssistDecision | None = None,
     ) -> list[dict]:
         assist = assist or AssistDecision()
-        prev_notes = history[-1].get("notes") if history else None
-        want_notes = assist.offer_notes or bool(prev_notes)
-        system = self._system_text(game, want_notes)
-        user = self._current_user_text(game, obs, history, prev_notes, assist.hint, want_notes)
+        user = _carried_notes_line(history) + self._facts_hint_text(obs, history, assist.hint)
         return [
-            {"role": "system", "content": system},
+            {"role": "system", "content": self._system_text(game)},
             {"role": "user", "content": user},
         ]
-
-    # ---- audit surface -------------------------------------------------------------
 
     def injected_texts(
         self, game: Game, obs: Observation, history: list[dict],
         assist: AssistDecision | None = None,
     ) -> list[str]:
+        # System + facts + mirror hint (all harness-authored); the carried <notes> are the
+        # model's own tokens and are excluded so leak_audit never false-positives on them.
         assist = assist or AssistDecision()
-        want_notes = assist.offer_notes or bool(history and history[-1].get("notes"))
-        system = self._system_text(game, want_notes)
-        current = self._current_user_text(
-            game, obs, history, prev_notes=None, hint=assist.hint, want_notes=want_notes
-        )
-        return [system, current]
+        return [self._system_text(game), self._facts_hint_text(obs, history, assist.hint)]

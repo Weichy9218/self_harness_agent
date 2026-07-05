@@ -24,7 +24,7 @@ from collections import deque
 
 from ..games.api import Game, Observation
 from .base import AssistDecision, Harness
-from .h1 import _SOKOBAN_RULES, _sokoban_facts
+from .h1 import _base_system_text, _carried_notes_line, _sokoban_facts
 
 _DELTA = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
 
@@ -70,32 +70,40 @@ class H2(Harness):
     harness_id = "h2"
     exposes_legal_actions = True
 
-    def build_messages(
-        self, game: Game, obs: Observation, history: list[dict],
-        assist: AssistDecision | None = None,
-    ) -> list[dict]:
-        vocab = ", ".join(game.action_space)
-        best = _solve_next_move(obs)
-        system = (
-            f"You are an agent playing Sokoban with an assistant that computes the solution.\n"
-            f"Rules: {_SOKOBAN_RULES}\n"
-            f"Valid actions: {vocab}.\n"
-            f"End with a line in the exact form:\nAction: <action>"
-        )
+    _ROLE_LINE = (
+        "You are an agent playing Sokoban with an assistant that computes the solution."
+    )
+
+    def _oracle_user_text(self, obs: Observation, history: list[dict]) -> str:
+        """Harness-authored user text — INCLUDING the deliberate oracle leak. This is the leak
+        surface: leak_audit flags the recommended move here (eligible_for_rl/sft = False)."""
         legal = ", ".join(obs.legal_actions)
-        # The deliberate leak: the solver's move is handed to the model. leak_audit flags this.
+        best = _solve_next_move(obs)
         oracle = (
             f"Recommended action (from the solver): {best}"
             if best is not None
             else "The level is already solved."
         )
-        user = (
+        return (
             f"{_sokoban_facts(obs)}\n\n"
             f"Currently legal actions: {legal}\n"
             f"{oracle}\n\n"
-            f"End with the line `Action: <action>`."
+            f"End with `Action: <action>` then a `<notes>...</notes>` line."
         )
+
+    def build_messages(
+        self, game: Game, obs: Observation, history: list[dict],
+        assist: AssistDecision | None = None,
+    ) -> list[dict]:
+        user = _carried_notes_line(history) + self._oracle_user_text(obs, history)
         return [
-            {"role": "system", "content": system},
+            {"role": "system", "content": _base_system_text(game, self._ROLE_LINE)},
             {"role": "user", "content": user},
         ]
+
+    def injected_texts(
+        self, game: Game, obs: Observation, history: list[dict],
+        assist: AssistDecision | None = None,
+    ) -> list[str]:
+        # System + facts + the oracle leak (all harness-authored); carried <notes> excluded.
+        return [_base_system_text(game, self._ROLE_LINE), self._oracle_user_text(obs, history)]

@@ -1,18 +1,21 @@
-"""H3r — the random / generic ablation of H3.
+"""H3r — YOKED generic control for H3 (rewritten iter8).
 
-H3 (harness/h3.py) reflects Sokoban-specific strategy at meaningful moments (deadlock, looping)
-and asks box–target–path self-checks. H3r holds the notes channel fixed but removes both things
-that could make H3 work, to answer: "does H3 help because of the RIGHT reflection at the RIGHT
-moment, or would ANY interruption with a generic reflection do?"
+Prior h3r fired on a decorrelated pseudo-random schedule, which confounded the ablation two
+ways: its realized intervention rate (~0.11) did NOT match H3's (~0.30), and it varied BOTH
+timing and content at once. So "H3 > h3r" could not be attributed to the *content* of the
+reflection rather than to intervening more, or at better moments.
 
-  - Timing is DECORRELATED from the real failure signal: it fires on a deterministic
-    pseudo-random schedule (hash of step index + board), at a comparable footprint — so it
-    interrupts about as often as H3 but at the WRONG moments.
-  - Content is GENERIC / non-diagnostic (a plain "reconsider your approach"), and the notes are
-    generic (a free-form scratchpad), never the box–target–path / deadlock self-checks.
+This yoked version fires at EXACTLY the steps H3 fires (it delegates the trigger decision to
+H3.assist), so timing and rate are matched by construction. The ONLY difference from H3 is the
+CONTENT of the injected text: H3r replaces H3's specific box-freeze / box-target-path self-check
+with a generic, non-diagnostic nudge. Clean contrast:
 
-If H3 > H3r, the Sokoban-specific targeting carries the effect. If H3 == H3r, the "mirror" is
-doing nothing a generic nag would not. Still leak-clean; still non-substitutive.
+    H3  vs  H3r   ==   right reflection  vs  a content-free nudge at the SAME moments.
+
+If H3 > H3r now, the Sokoban-specific reflection content carries the effect; if H3 == H3r, any
+same-timed interruption would do. Still leak-clean; still non-substitutive. (Residual: generic
+nudges are shorter than H3's diagnostics, so hint_char_ratio still differs — content specificity,
+not dosage/timing, is what this isolates.)
 """
 
 from __future__ import annotations
@@ -23,16 +26,11 @@ from ..games.api import Game, Observation
 from .base import AssistDecision, StepSignals
 from .h3 import H3
 
-_FIRE_PCT = 30  # per-step fire probability, ballpark of H3's intervention rate (both reported)
-
 _GENERIC_HINTS = [
     "Pause and reconsider your overall approach, then decide your own next move.",
     "Take a step back and think about your strategy before choosing your own next move.",
     "Reflect briefly on how the game is going so far, then decide your own next move.",
 ]
-
-_GENERIC_NOTES_HINT = "SCRATCHPAD: anything you want to remember for next turn (free-form)"
-_GENERIC_NOTES_TEMPLATE = "<notes>\nSCRATCHPAD: ...\n</notes>"
 
 
 class H3Random(H3):
@@ -42,34 +40,11 @@ class H3Random(H3):
     def assist(
         self, game: Game, obs: Observation, history: list[dict], signals: StepSignals
     ) -> AssistDecision:
-        step_index = len(history)
+        decision = super().assist(game, obs, history, signals)  # H3's timing decision
+        if not decision.triggered:
+            return decision
+        # Same moment, same rate — swap the diagnostic content for a generic nudge.
         board = "".join(obs.state.get("grid", [])) if isinstance(obs.state, dict) else str(obs.state)
-        digest = hashlib.sha1(f"{step_index}|{board}".encode("utf-8")).hexdigest()
-        if int(digest[:4], 16) % 100 >= _FIRE_PCT:
-            return AssistDecision()
-        hint = _GENERIC_HINTS[int(digest[4:6], 16) % len(_GENERIC_HINTS)]
-        return AssistDecision(
-            triggered=True, trigger_types=["random_nudge"], hint=hint, offer_notes=True
-        )
-
-    def _system_text(self, game: Game, want_notes: bool) -> str:
-        vocab = ", ".join(game.action_space)
-        base = (
-            f"You are an agent playing Sokoban. Choose the action yourself each turn — the harness "
-            f"gives you facts only, not hints.\n"
-            f"Rules: (you move in four directions; push boxes ($) onto targets (.); a box cannot be "
-            f"pulled or pushed into a wall/another box; solved when every target holds a box).\n"
-            f"Valid actions: {vocab}.\n"
-        )
-        if not want_notes:
-            return base + (
-                "Reason in at most 3 short lines, then end with a line in the exact form:\n"
-                "Action: <action>"
-            )
-        return base + (
-            "You may keep a short free-form scratchpad. When you write notes, carry forward your "
-            "previous ones and update them:\n"
-            f"{_GENERIC_NOTES_HINT}\n"
-            f"Write it as:\n{_GENERIC_NOTES_TEMPLATE}\n"
-            "Then end with one final line in the exact form:\nAction: <action>"
-        )
+        digest = hashlib.sha1(f"{len(history)}|{board}".encode("utf-8")).hexdigest()
+        hint = _GENERIC_HINTS[int(digest[:4], 16) % len(_GENERIC_HINTS)]
+        return AssistDecision(triggered=True, trigger_types=["yoked"], hint=hint)

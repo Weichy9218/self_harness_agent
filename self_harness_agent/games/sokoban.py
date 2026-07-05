@@ -21,29 +21,63 @@ _DELTA = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
 
 # Small solvable levels. Each is parsed into walls/targets (static) and the dynamic
 # player + box positions.
+# Hand-authored solvable levels, graded by BFS-optimal push/move length so that a
+# capable multi-turn agent is NOT at ceiling (the old 3 tiny levels were solved ~100%).
+# Each level's minimal solution length (verified by external BFS) is noted; difficulty rises
+# with box count + path length + deadlock risk. `seed % len(LEVELS)` selects the level, and
+# `info["level"]` carries the index so analysis groups by real difficulty.
 LEVELS: list[list[str]] = [
-    [
-        "#####",
-        "#@  #",
-        "# $.#",
-        "#   #",
-        "#####",
-    ],
-    [
-        "######",
-        "#@   #",
-        "# $  #",
-        "#  . #",
-        "#    #",
-        "######",
-    ],
-    [
+    [  # L0 — 2 boxes, optimal 8 (easy anchor: confirms the loop/ceiling, not a real test)
         "#######",
         "#@    #",
-        "# $$  #",
-        "# ..  #",
-        "#     #",
+        "# $   #",
+        "#   $ #",
+        "# .  .#",
         "#######",
+    ],
+    [  # L1 — 2 boxes, optimal 14 (centered player, split targets)
+        "#######",
+        "#  @  #",
+        "# $ $ #",
+        "#     #",
+        "#.   .#",
+        "#######",
+    ],
+    [  # L2 — 2 boxes, optimal 15 (interior wall forces repositioning)
+        "#######",
+        "#@ .  #",
+        "# $   #",
+        "#  #  #",
+        "#   $ #",
+        "#  .  #",
+        "#######",
+    ],
+    [  # L3 — 4 boxes in a row, optimal 18 (ordering + no self-block)
+        "########",
+        "#@     #",
+        "# $$$$ #",
+        "#      #",
+        "# .... #",
+        "#      #",
+        "########",
+    ],
+    [  # L4 — 3 boxes, optimal 19 (scattered targets, deadlock risk)
+        "########",
+        "#@     #",
+        "# $$$  #",
+        "#      #",
+        "# . .  #",
+        "#   .  #",
+        "########",
+    ],
+    [  # L5 — 3 boxes, optimal 25 (hardest: corner targets, tight budget)
+        "########",
+        "#@     #",
+        "# $$$  #",
+        "#      #",
+        "#..    #",
+        "#.     #",
+        "########",
     ],
 ]
 

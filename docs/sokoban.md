@@ -1,121 +1,131 @@
 # Sokoban — MetaX 的首个载体
 
-> 承载 **sokoban 专属**内容：环境、harness 实现、真进度指标、实验迭代。领域无关的范式/系统/相关工作见
-> [`metax_design.md`](metax_design.md)。
+> 承载 **sokoban 专属**内容：环境、agent 做题流程、harness 实现、实验结果、轨迹分析。领域无关的范式 / 系统 /
+> 相关工作见 [`metax_design.md`](metax_design.md)；如何起服务与跑实验见 [`run.md`](run.md)。
 
-## 0. 定位与局限
+## 0. 一句话状态（2026-07-05，iter7–iter9）
 
-sokoban 暴露 primitive **B（失败循环）** 与 **C（步预算）**。但 iter1/iter2 已坐实：在 Qwen3.6-35B-A3B 上
-**主瓶颈是空间规划能力**（推导并守住"重定位→推箱"的多步计划），不是元认知——纯"你卡住了、重读"式镜子
-在此**没有杠杆**。故本载体的镜子（h3）**聚焦到 sokoban 策略层的自检**（见 §4），并诚实接受一个张力：
-它已不是纯"领域无关元认知提示"，而是把 primitive B（监控/校正）**实例化到 sokoban 的真实失败模式**
-（死锁、计划漂移、循环）。若这样都无效，则确认瓶颈=不可被镜子内化的能力，主力载体转隐藏规则类
-（Mastermind/Wordle）。
+> **⚠️ 2026-07-05 深夜订正（审计 + Phase A 后）**：下面 §0/§4/§6 的“难度带 solve≈0.38”“iter8 修复”
+> “测量噪声”均为 **1024 时代 + 4096 去混淆前** 的旧状态。二次审计已证：①难度带主要是 max_tokens 截断
+> artifact；②4096 仍在 L4/L5 硬关卡 99% 截断（unclosed `</think>`），parse_repair L4=19%/L5=18.5%；③镜子效应
+> null-to-negative。Phase A 已修 scaffold（剥 think + 接 notes + Edit B + 8192）。**当前状态与计划以 `next_steps.md`
+> 为准**；本文 §1–3/§5 的环境/harness/轨迹分析仍有效，§0/§4/§6 的数字勿引。
 
-## 1. 环境与轨迹
+按时间顺序，三个已经确立的事实：
 
-- **`games/sokoban.py`**：`reset(seed)` 确定性，`step`/`simulate`（纯前瞻，无 solver）；`obs.state =
-  {grid, player, boxes, targets}`，`info` 带 `boxes_on_target/num_targets/solved/level`。
-- **动作** `up/down/left/right`；**奖励** 每步 -0.1、通关 +1.0。
-- **关卡**：3 个手写 level，`seed % 3` 选关（L0 单箱平凡 / L1 单箱需两次正交推+重定位=甜点区 / L2 双箱=能力地板）。
-  自定义、非标准、难度双峰 → 建议引入 **Boxoban/microban** 标准分级集。
-- **轨迹保存位置**：`workspace/reports/<run>/sokoban_<arm>.jsonl`（**逐步全量 trace**，gitignore）。
-  分析脚本见 §6。
+1. **难度带已造出**（iter7，取代 iter5 的"三关到天花板"）。把关卡换成 6 个 BFS 分级 level 后，多轮裸基线 **h1
+   不再全解**：solve≈0.38，且随难度单调下降（L0≈.85 → L3≈.30 → L4/L5≈.10/0）。终于有"h1 仍会失败"的失败步供镜子作用。
+2. **harness 有真实的刷屏 bug，已修**（iter8）。旧 h3 在多箱关卡上把 deadlock 反思**每步重发 ~15 次**（去重按"全体
+   箱配置"、一箱卡死后移动另一箱就重新武装），模型死盯这句 hint 空转到 max_steps——把 h1 本能解的 L2 关卡搞砸。
+   已改为 **per-box 去重 + 死分支静默 + looping 每 stuck-run 只一次**（§3）；典型关 seed 3014 从"崩溃 40 步"变
+   "2 次 nudge、24 步解出"。
+3. **但"镜子是否有用"目前测不出来**（iter8 揭示，最重要）。在 **n=10/关卡、temperature=0.7、未固定采样种子**下，
+   同配置两轮之间 **h1 有 18/60 个 episode 成败翻转**（h2 23/60），而各臂差异只有 ~5/60——**采样噪声淹没了 harness
+   效应**。因此 iter5→iter7→iter8 的"镜子帮/害"故事反复横跳，全在噪声里，**均不可作为结论**。
 
-## 2. 坐标事实修复（`harness/h1.py::_sokoban_facts`）
+→ 当前瓶颈**不是** harness 内容、也不是模型能力，而是**测量**。下一步先把测量做对（固定采样种子 + 加 n），再谈效应
+（§6）。sokoban 暴露 primitive **B（失败循环）/ C（步预算）**，但要观测到它们必须先有统计功效。
 
-轨迹反推发现模型因**反复 re-parse ASCII、算错坐标**而失败，且站在目标上时把 "you at X / target at X"
-读成"矛盾"。修复：直接呈现 env 已算好的 `player/boxes/targets` 坐标 + render 图例 + 声明"target 是固定
-目标格"。坐标是**感知事实**非动作推荐，仍在"facts not hints"内，移除了遮蔽元认知信号的能力 confound。
-h1/h3 共用。
+## 1. 环境（`games/sokoban.py`）
 
-## 3. Harness 档位（sokoban 实现）
+- **契约**：`reset(seed)` 确定性；`step` 推进、`simulate` 纯前瞻（无 solver）。`obs.state = {grid, player, boxes,
+  targets}`（坐标 (row, col)）；`info` 带 `boxes_on_target / num_targets / solved / level`。
+- **动作** `up/down/left/right`；**奖励** 每步 −0.1、通关 +1.0；episode 在通关 / `max_steps`(实验用 40) / 无法产出
+  合法动作时终止（`failure_reason ∈ {solved(terminal), max_steps, unresolved_action}`）。
+- **关卡**：6 个手写 level，**`seed % 6` 选关**，按 BFS-最优步长分级（L0=8 / L1=14 / L2=15 / L3=18 / L4=19 / L5=25，
+  箱数 2/2/2/4/3/3）。`--episodes 60 --seed-base 3000` → 每关恰好 10 个 seed。**注意**：seed 只定关卡，**不定模型采样**
+  → 见 §0-3 的噪声问题。
+- **轨迹**：`workspace/reports/<run>/sokoban_<arm>.jsonl`（逐步全量 trace，每行一条完整 episode，gitignore）。
+
+## 2. Agent 做题流程（多轮对话）
+
+**核心（agent_loop.py）**：维护**一条持续增长的对话**——system 只给一次，之后每轮追加 `(user: 新棋盘/反馈)` 与
+`(assistant: 模型的 <think> + 动作)`。模型每步**看得到自己的全部历史**（历史棋盘、自己的推理与动作、随之的新状态），
+在完整上下文里决定下一步。Think→Tool→Act 三阶段（sokoban 的 h1/h3/h3r/h2 均不暴露工具 → 走 Think→Act 快速路径，
+`tool_calls` 恒空，属正确行为）。
+
+**不变量**：**非替代**（产不出合法动作即终止，绝不替选默认动作；re-prompt 是真对话）；**leak 面 = harness 文本**
+（每步记 `injected_texts` = system + 本轮 user 含镜子，**不含 assistant**）；**上下文预算** `_CTX_CHAR_BUDGET=40000`
+字符，超出保留 system + 最近若干轮（当前棋盘每轮重呈现）。上下文 token 顶由 vLLM `--max-model-len` 决定，**必须 32768**
+（16384 会让 L4/L5 长 episode 溢出报 HTTP 400、静默丢关卡，见 run.md §5）。
+
+> 已废弃的**单轮 loop**（iter1–4 负结果的根因）：每步重建 `[system,user]`、丢弃 assistant，模型看不到自己刚才的
+> 推理 → 每步从零重推 → 伪"计划漂移"。改多轮后同模型 h1 solve 0.46→1.00（iter5，见 §5）。**下负结论前先核对
+> `messages` 是否真多轮。**
+
+## 3. Harness 档位
+
+**坐标事实（h1/h3 共用，`_sokoban_facts`）**：直接呈现 env 已算好的 `player/boxes/targets` 坐标 + 图例（移除模型
+re-parse ASCII 算错坐标的能力 confound；坐标是感知事实，非动作推荐）。
 
 | 档 | sokoban 实现 |
 |---|---|
-| **h1** | 规则 + 坐标事实 + 合法动作 + 历史；无镜子（π₀ 基线）|
-| **h2** | harness 内置 **BFS 求解器** 注入 `Recommended action:<move>` → leak_audit 标红 → 不可训（作弊负例）|
-| **h3** | **sokoban 策略元认知镜子**（§4）|
-| **h3r** | h3 的随机/通用消融：伪随机触发 + 通用反思文本 + 通用 scratchpad（隔离"是否只要打断即可"）|
+| **h1** | system(规则+格式) + 每轮 user(坐标事实+合法动作+近期结果)；**无镜子**（π₀ 基线）|
+| **h2** | harness 内置 **BFS** 注入 `Recommended action:<move>` → `leak_audit` 标红 → `eligible_for_rl=0`（作弊负例，证"给答案内化不了"）|
+| **h3** | **sokoban 元认知镜子**（见下）|
+| **h3r** | **yoked 泛化对照**（iter8 改）：见下 |
 
-> 只保留这四档；此前的 h3s 已并入 h3（认知合并，不再多版本）。h3r 与 h3 是**明确对比关系**（靶向 vs 随机）。
+**h3 = sokoban 元认知镜子**（`harness/h3.py`，iter8 hardened）：
+- 基础 I/O 与 h1 **逐字节一致**；镜子只是触发时追加的一段短事实，无常驻 notes 协议（守 metax §1.2 小扰动）。
+- **触发（稀疏、去重）**：
+  - `deadlock` = **轴向墙锁**（`_frozen_boxes`：箱贴单墙即锁在某列/行，该列/行无目标则永不可达；sound 只漏不误报）。
+    **iter8 修复**：只在某箱**新**进入冻结集的那一步报一次（与上一步棋盘 diff），且一旦通报过死锁且仍有冻结箱 →
+    **全程静默**（分支已死，再 nudge 只会让模型空转；旧版每步重发 15 次）。
+  - `looping` = 连续 K=3 回合无箱移动**且真状态重访**（`repeat_state`），**每个 stuck-run 只 fire 一次**（查最近
+    fix 步内是否已 fire，不再靠"上一步"）。**iter8 修复**：旧版纯"箱未动 6 回合"就触发 → 在合法绕行时误触发。
+- 文本 = 事实陈述 + 自检问句，绝不给动作（`leak_audit` 干净）。
+- **诚实张力**：h3 带 sokoban 策略（墙锁 / 箱—目标—通路），内化的可能是"sokoban 策略"而非"通用元认知"——由 h3 vs h3r 辨析。
 
-## 4. h3 = sokoban 策略元认知镜子
+**h3r = yoked 泛化对照**（`harness/h3r.py`，iter8 改）：继承 H3 的**触发逻辑**（同一时机/条件），仅把 hint 换成**泛化
+非诊断文本**（"退一步重新考虑你的整体思路"）。设计意图=在**同时机**上隔离"内容是否重要"。
+**⚠️ 已知局限**：干预率是**轨迹的内生结果**，无法真正对齐——iter8 实测 h3 干预率 0.056、h3r 0.356（h3 好 hint 帮模型
+脱困→少触发；h3r 无效→反复卡→触发更多）。要真正控制"时机/剂量相同、只变内容"，需在**固定采样种子**下按 h3 的
+触发步**回放**给 h3r（§6）。
 
-**三条核心 sokoban 元认知**（设计脊柱）：
-1. 要建模的是**箱—目标—通路**三者关系，不是玩家位置；**唯一真进展是"箱到达目标"**，挪玩家不算。
-2. **每次 push 都可能改变可解性** → push 前后做 **deadlock / reachability 审计**（箱被推到墙角=永久失败）。
-3. **箱结构长时间不变 / 反复操作同一局部 = 在循环，不是在思考。**
+## 4. 结果（iter7 旧harness / iter8 修复后；均 n=10/关卡、未固定种子）
 
-**触发（只在关键时刻，避免常驻轨）**：
-- `deadlock`：某箱被推进死角（两垂直方向抵墙且不在目标）→ 反射"此箱再也到不了任何目标，考虑放弃该分支"。
-- `looping`：连续 K=3 回合无箱移动**且**在重访状态（真循环），或硬阈值 6 回合无箱移动。
+四臂 solve_rate（各 60 episode）：
 
-**镜子文本 = 引导思考的自检问句**（不给动作，leak 干净）：如"你在挪玩家而非推箱；哪个箱送哪个目标、走哪条路？
-你是否站在推方向的**对侧**，好让这一推把箱**推向目标而非墙角**？"
+| | h1 | h3 | h3r | h2(oracle) |
+|---|---|---|---|---|
+| **iter7（旧 harness）** | .383 | .467 | .400 | .583 |
+| **iter8（修复 harness）** | .383 | .367 | .500 | .500 |
+| intervention_rate (iter8) | 0 | .056 | .356 | 0 |
+| leak_rate / rl_ok (iter8) | 0/1 | 0/1 | 0/1 | 1/**0** |
 
-**notes 协议**（模型自填，harness 只给空槽）：`MAP`（箱↔目标+路径）/ `NEXT`（下一步推哪个箱、方向、要站的格）/
-`SAFETY`（这一推会否角落化该箱/封死别的箱/切断自己通路）。→ 直接落地上面三条元认知。
+h1 难度带（两轮各 /10，示意梯度；单关也在噪声里抖）：`L0≈8–9  L1≈4–6  L2≈4–6  L3≈2–4  L4≈1–2  L5=0`。
 
-**与"纯镜子"的张力（诚实）**：h3 现在带 sokoban 策略（如"别把箱推进角落"）。它仍是自检问句、不给具体动作、
-leak 干净；但内化的可能是"sokoban 策略"而非"通用元认知"——这正是要在结果里辨析的（若 h3≈h3r，则策略内容
-没帮上；若 h3>h3r，则靶向的策略自检起效）。
+**关键：这些差异不可解读。** 噪声底实测：**h1（harness 完全没变、同 seed）两轮总 solve 23→23 不变，但 18/60 个
+episode 成败翻转；h2 35→30、23/60 翻转。** 即 temp=0.7 未固定种子下 ~30% episode 随机翻转，而 h3−h1≈±0.08≈5/60
+远小于此。→ **iter7 说"h3 帮"、iter8 说"h3 害"都是噪声**；yoked 也因干预率内生而未对齐。**唯一稳的结论**：h2 恒被
+leak 标红（`eligible_for_rl=0`）——"给答案"这条负例判据稳固。
 
-## 5. 真进度指标：箱在动
+## 5. 具体轨迹分析
 
-标准 `state_changed`/SCR 因**玩家挪动**就置真，高估进度。sokoban 真进度 = **箱在动**
-（`scripts/box_progress.py`）：`boxMove%`、`postTrig_boxMove%`（镜子触发后下一步是否推箱）——判断"模型是否
-用镜子推进任务"的关键。
+**(a) 单轮 vs 多轮（seed 3001，L1）——iter5 里程碑，仍有效**：旧单轮 25 步死（step1 正确推理被丢弃 → step2 从零
+重推、把箱怼死角）；多轮 11 步解（step4 模型明确引用自身历史、发现动作偏离计划、当场自我纠正）。→ **差别不在空间
+规划能力，而在能否看见自己的过去**；多轮上下文让"监控—校正"（primitive B）自然发生，无需镜子。
 
-## 6. 实验迭代
+**(b) deadlock 刷屏 → 修复（seed 3014，L2）——iter8**：
+- **旧 h3（崩）**：step3 looping 过早触发扰动 → step7 模型推箱到 (2,3) 触发 deadlock → 反被推到 (2,5) 彻底卡死 →
+  **step9–39 deadlock hint 刷 15 次**，模型逐条复读 hint 空转 → max_steps 未解。同关 h1 干净 33 步解出。
+- **新 h3（解）**：per-box 去重 + 死分支静默 → 全程仅 2 次 looping nudge、**24 步解出**。
+- **机制教训**：镜子的伤害**与内容无关**（h3、h3r 在同批 L2 seed 上都把 h1 能解的关搞砸），是"打断"本身 + 刷屏；
+  h2（给答案而非打断）在 L2 反而不掉。→ 稀疏、决定性、说一次就闭嘴，是 contingent 镜子的硬约束。
 
-**iter1/iter2 诊断结论**（h1/h2/h3(旧通用)/h3r/h3s，各 24 ep）：
-- 坐标修复后聚合 h3>h1，但**逐 episode 核查=采样方差**：h3 的 level-1 胜局多为镜子零触发的运气解；镜子
-  **触发后箱进度仅 ~2%**（模型重读后挪玩家、不推箱）。
-- h1 seed3001 轨迹：step2 已正确推理"要右推得站 (2,1)"，**下一步却往右挪进死角**=**计划漂移**。h2-oracle 解
-  0.83 → 给动作就能执行，**瓶颈在推导/守计划**。
-- 旧 h3s（box-fixation+deadlock+子目标 notes）：**没抬升 solve**、intervention 冲到 0.70（常驻轨）；**唯一真赢
-  CR(echo) 0.54→0.15**（承诺式 notes 让觉察成模型自己的 token）。
-- **结论**：sokoban 瓶颈=空间规划能力；镜子能提升觉察质量（CR↓），造不出规划能力。据此重写 h3（§4：更稀疏
-  触发 + 策略自检）。
+## 6. 下一步（先修测量，再谈效应）
 
-**iter3（新策略 h3 vs h1 vs h3r，24 ep）——负结果，且是三轮里最有说服力的一次**：
+**测量修复（进行中，iter9）**：
+1. **固定 vLLM 采样种子**（`ModelClient(seed=episode_seed)`，已实现、默认开，`--no-seeded-sampling` 关）：同 seed 的
+   各臂共享**同一基础 rollout**，在首次 harness 干预前 h1/h3 轨迹**逐字节相同** → 臂间差异 = harness 而非采样。
+   **实测**：seeded 后 h1×2 同 seed 翻转从 30% 降到 ~17%（12 seed 中 2 个）——大幅降但**未清零**：vLLM 连续
+   批处理带来残余非确定性（同 seed 两次批组成不同→数值微差→偶发翻转）。**要真正配对，用 temperature=0 贪心解码**
+   （argmax 抗批处理噪声），或 seeded + 大 n。
+2. **加 n**：≥30/关卡（180/臂，约 4h/四臂）取得统计功效；配对下每关 30 已足以分辨 ±0.1 量级效应。
+3. **真 yoked**：在固定种子下按 h3 的触发步回放给 h3r，做到"时机/剂量全同、只变内容"的干净内容消融。
 
-| | h1 | h3(策略镜子) | h3r |
-|---|---|---|---|
-| 总 solve | **0.46** | 0.42 | 0.46 |
-| level-1 solve | **0.38** | 0.25 | 0.25 |
-| boxMove% | 6.0 | 8.0 | 8.9 |
-| postTrig boxMove% | – | 3.1 | 16.1 |
-| intervention | 0 | **0.64** | 0.29 |
-| CR(echo,低好) | 0 | 0.29 | 0 |
+**之后**才谈：镜子是否真帮（h3 vs h1）、是靶向还是任何打断（h3 vs 真 yoked h3r）、以及是否上第二个游戏 wordle
+（在 sokoban 效应被干净证实/证伪之前不建议扩张，见 metax §7）。
 
-- **策略镜子没胜过基线，反而略低**（level-1 0.25 < h1 0.38）。逐 episode 看：h3 在 level-1 的失败局里
-  **每局触发 16–21 次**策略自检（死锁/重分配/推方向对侧/别推角落），模型照答，**仍解不出**——精准的
-  策略提示喂到脸上也没用。
-- **触发仍是常驻轨（0.64）**：模型推不动箱时"箱结构长期不变+重访状态"几乎恒真，稀疏化没成功——**这本身
-  就是"任务超出模型能力"的证据**（无处不卡）。
-- 有变化的只是**行为表层**：box-move 6→8%、CR(echo) 0.29（问句式自检确实压低了复读）、SCR 高——**镜子
-  改了行为，但改不出规划能力**，所以不转化为 solve。
-
-**三轮总结论（conclusive）**：pure 元认知镜子、任务专属策略镜子，都无法让 Qwen3.6-35B-A3B 在 sokoban 上
-多解题。**瓶颈是空间规划能力，不是元认知，也不是 harness 措辞**——已被坐标修复、真进度指标、逐 episode
-核查、精准策略镜子四重证伪。sokoban 在此模型规模下**无法正面检验"镜子→觉察→策略修正→解题"**。
-
-**决定**：sokoban 保留为"镜子救不了能力"的**负例参照**（h2-oracle 解 0.83 证明可解可执行、缺的是规划）；
-**主力载体转隐藏规则类（Mastermind/Wordle）**——失败模式=不用反馈（primitive A/B），镜子对症、无空间规划
-confound。可迁移收获：逐 episode 机制核查 + 任务级真进度指标（箱在动）+ CR(echo) 度量，这套 audit 三次拦住了
-"h3>h1 聚合假象"，是 MetaX 判据的关键工具。
-
-## 7. 复现
-
-```bash
-export SHA_MODEL_NAME=qwen36-35b-a3b SHA_MODEL_BASE_URL=http://localhost:18891/v1 SHA_MODEL_API_KEY=EMPTY
-.venv/bin/python -m self_harness_agent.runner.run_real --games sokoban \
-  --conditions h1,h3,h3r,h2 --episodes 24 --max-steps 25 --out-dir workspace/reports/X
-.venv/bin/python scripts/per_level.py    workspace/reports/X h1,h3,h3r   # 分关难度
-.venv/bin/python scripts/box_progress.py workspace/reports/X h1,h3,h3r   # 真进度=箱在动
-.venv/bin/python scripts/metacog_report.py --dir workspace/reports/X --conditions h1,h3,h3r
-.venv/bin/python scripts/episodes.py     workspace/reports/X 1           # 逐 episode 机制核查
-.venv/bin/python scripts/one_ep.py       workspace/reports/X <seed> h3   # 单条轨迹逐步
-```
+**复现**：见 [`run.md`](run.md)。当前有效数据：`workspace/reports/iter7_toolloop_rerun_20260703_2234`（旧 harness）、
+`..._20260705_1417`（修复 harness）；分析脚本 `workspace/{pair_analysis,compare_runs,extract_trace}.py`。

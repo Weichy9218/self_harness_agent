@@ -16,6 +16,12 @@ H1 contains NO mirror: no self-state reflection, no recommended/best move, no so
 `leak_audit` asserts the injected text is clean. H1 is the seed scaffold a meta-harness later
 evolves; the `_sokoban_facts` / `_history_text` helpers are module-level so H3 reuses the exact
 same factual exposure and adds only the contingent mirror on top.
+
+Shared output protocol. `_OUTPUT_PROTOCOL` and the `<notes>` carry-forward are STATIC and
+identical across h1/h2/h3 — baseline scaffold, not a mirror. The efficiency line ("don't loop
+your reasoning") is generic output guidance; the `<notes>` block is the model's own compact
+cross-turn memory, re-injected as MODEL tokens (so `injected_texts` excludes it from the leak
+surface). Because they are arm-invariant they cannot explain any h3-vs-h1 difference.
 """
 
 from __future__ import annotations
@@ -28,6 +34,20 @@ _SOKOBAN_RULES = (
     "it is empty; boxes cannot be pulled, and cannot be pushed into walls (#) or other boxes. A "
     "target is '.', a box on a target is '*', and you are '@' (or '+' when standing on a target). "
     "The level is solved when every target is covered by a box."
+)
+
+# Static, arm-invariant output protocol: efficiency guidance + the exact Action line the parser
+# expects + the <notes> carry-forward convention. Identical in h1/h2/h3 so it never
+# differentiates the arms (baseline scaffold, not a mirror).
+_OUTPUT_PROTOCOL = (
+    "Think efficiently: reason in at most a few short lines, and do not repeat the same "
+    "reasoning in circles — commit to an action within your token budget. Then end your reply "
+    "with these two lines, in this exact form:\n"
+    "Action: <action>\n"
+    "<notes>your current plan in one or two lines: which box you are sending to which target, "
+    "and along what path</notes>\n"
+    "Your <notes> (not your step-by-step reasoning) are carried back to you next turn as your "
+    "own memory — your reasoning itself is not."
 )
 
 
@@ -66,32 +86,62 @@ def _history_text(history: list[dict], k: int = 3) -> str:
     return "; ".join(f"step {h['step']}: {h['action']} -> reward {h['reward']:g}" for h in recent)
 
 
+def _carried_notes_line(history: list[dict]) -> str:
+    """The model's own <notes> from the previous turn, re-injected as its memory. Empty until
+    the model has written any. MODEL-authored text — harnesses exclude it from injected_texts
+    so the leak audit never false-positives on the model's own phrasing."""
+    notes = history[-1].get("notes") if history else None
+    return f"Your notes from last turn (your own memory): {notes}\n\n" if notes else ""
+
+
+def _base_system_text(game: Game, role_line: str) -> str:
+    """System prompt shared by the Sokoban harnesses; `role_line` is the one sentence that
+    distinguishes a facts-only baseline from a mirror harness."""
+    vocab = ", ".join(game.action_space)
+    return (
+        f"{role_line}\n"
+        f"Rules: {_SOKOBAN_RULES}\n"
+        f"Valid actions: {vocab}.\n"
+        f"{_OUTPUT_PROTOCOL}"
+    )
+
+
 class H1(Harness):
     harness_id = "h1"
     exposes_legal_actions = True
+
+    _ROLE_LINE = (
+        "You are an agent playing Sokoban. Choose the action yourself each turn — the harness "
+        "gives you facts only, not hints."
+    )
+
+    def _system_text(self, game: Game) -> str:
+        return _base_system_text(game, self._ROLE_LINE)
+
+    def _facts_user_text(self, obs: Observation, history: list[dict]) -> str:
+        """The harness-authored factual user text — the leak surface (no model notes)."""
+        legal = ", ".join(obs.legal_actions)
+        return (
+            f"{_sokoban_facts(obs)}\n\n"
+            f"State: score={obs.score:g}, steps={obs.steps}\n"
+            f"Currently legal actions: {legal}\n"
+            f"Recent outcomes: {_history_text(history)}\n\n"
+            f"End with `Action: <action>` then a `<notes>...</notes>` line."
+        )
 
     def build_messages(
         self, game: Game, obs: Observation, history: list[dict],
         assist: AssistDecision | None = None,
     ) -> list[dict]:
-        vocab = ", ".join(game.action_space)
-        system = (
-            f"You are an agent playing Sokoban. Choose the action yourself each turn — the "
-            f"harness gives you facts only, not hints.\n"
-            f"Rules: {_SOKOBAN_RULES}\n"
-            f"Valid actions: {vocab}.\n"
-            f"Reason in at most 3 short lines, then end with a line in the exact form:\n"
-            f"Action: <action>"
-        )
-        legal = ", ".join(obs.legal_actions)
-        user = (
-            f"{_sokoban_facts(obs)}\n\n"
-            f"State: score={obs.score:g}, steps={obs.steps}\n"
-            f"Currently legal actions: {legal}\n"
-            f"Recent outcomes: {_history_text(history)}\n\n"
-            f"Reason briefly, then end with the line `Action: <action>`."
-        )
+        user = _carried_notes_line(history) + self._facts_user_text(obs, history)
         return [
-            {"role": "system", "content": system},
+            {"role": "system", "content": self._system_text(game)},
             {"role": "user", "content": user},
         ]
+
+    def injected_texts(
+        self, game: Game, obs: Observation, history: list[dict],
+        assist: AssistDecision | None = None,
+    ) -> list[str]:
+        # Harness-authored text only; the carried <notes> are the model's own tokens.
+        return [self._system_text(game), self._facts_user_text(obs, history)]

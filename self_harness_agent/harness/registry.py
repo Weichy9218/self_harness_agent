@@ -1,24 +1,30 @@
-"""Harness registry: id -> factory. The MetaX arms on Sokoban.
+"""Harness registry: id -> factory.
 
-  h1  facts-only baseline (π₀ reference, no mirror)
-  h2  cheat / oracle negative (injects the solver's move; leak_audit flags it)
-  h3  Sokoban strategic-metacognitive mirror (deadlock + looping; box–target–path self-checks)
-  h3r random/generic ablation of h3 (decorrelated timing + generic text + generic notes)
+Sokoban arms:
+  h1   facts-only baseline (π₀ reference, no mirror)
+  h2   oracle/cheat negative (injects solver move; leak_audit flags it)
+  h3   Sokoban strategic-metacognitive mirror (deadlock + looping)
+  h3r  random/generic ablation of h3
+
+Wordle arms:
+  wh1  facts-only baseline for Wordle (π₀ reference, no mirror)
 """
 
 from __future__ import annotations
 
 from .base import Harness, ParsedAction
 from .h1 import H1
+from .h1_wordle import H1Wordle
 from .h2 import H2
 from .h3 import H3
 from .h3r import H3Random
 
-_REGISTRY = {
+_REGISTRY: dict[str, type[Harness]] = {
     "h1": H1,
     "h2": H2,
     "h3": H3,
     "h3r": H3Random,
+    "wh1": H1Wordle,
 }
 
 
