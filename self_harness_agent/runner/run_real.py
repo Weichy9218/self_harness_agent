@@ -79,9 +79,9 @@ def _final_status(traj):
     return traj.failure_reason or "unfinished"
 
 
-def _run_one(game_name, condition, seed, max_steps, max_tokens, temperature, total, seeded=True, base_url=None, cfg=None):
+def _run_one(game_name, condition, seed, max_steps, max_tokens, temperature, total, seeded=True, base_url=None, cfg=None, timeout=300.0):
     model = ModelClient(base_url=base_url, max_tokens=max_tokens, temperature=temperature,
-                        seed=(seed if seeded else None))
+                        seed=(seed if seeded else None), timeout=timeout)
     game = make_game(game_name)
     harness = make_harness(condition)
     error = None
@@ -124,6 +124,9 @@ def main():
                         "stripped from carried turns, so history stays compact).")
     p.add_argument("--max-reprompts", type=int, default=2,
                    help="LoopConfig: format-only re-prompts after an unparseable/illegal action.")
+    p.add_argument("--timeout", type=float, default=300.0,
+                   help="per-request HTTP timeout (s). 8192-token L5 generations under high "
+                        "concurrency exceed the old 120s default; raise + lower --workers to avoid timeouts.")
     p.add_argument("--no-strip-think", action="store_true",
                    help="keep full <think> in carried context (debug; default strips it).")
     p.add_argument("--no-carry-notes", action="store_true",
@@ -186,6 +189,7 @@ def main():
         "max_tokens": args.max_tokens,
         "temperature": args.temperature,
         "workers": args.workers,
+        "timeout": args.timeout,
         "seeded_sampling": not args.no_seeded_sampling,
         "loop_config": {
             "keep_recent_turns": cfg.keep_recent_turns,
@@ -225,7 +229,7 @@ def main():
                 ex.submit(_run_one, g, c, seed,
                           (args.max_steps or DEFAULT_MAX_STEPS.get(g, 40)),
                           args.max_tokens, args.temperature, total, not args.no_seeded_sampling,
-                      base_urls[i % len(base_urls)], cfg)
+                      base_urls[i % len(base_urls)], cfg, args.timeout)
                 for i, (g, c, seed) in enumerate(jobs)
             ]
             for fut in as_completed(futs):
