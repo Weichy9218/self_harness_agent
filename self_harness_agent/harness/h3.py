@@ -1,4 +1,5 @@
-"""H3 — the Sokoban strategic-metacognitive mirror (protagonist), rewritten iter4, hardened iter8.
+"""H3 — the Sokoban metacognitive mirror (protagonist). Triggers hardened iter8; hint content
+rewritten to a PURE self-state mirror in Phase C (2026-07-06) from the clean-8192 h1 failure set.
 
 A RARE, DECISIVE, distribution-preserving mirror on top of H1's exact base I/O:
   - Base I/O is byte-for-byte H1 (same system prompt, same facts, free reasoning).
@@ -7,19 +8,21 @@ A RARE, DECISIVE, distribution-preserving mirror on top of H1's exact base I/O:
   - Looping detection flags a genuine cycle (state revisit while stuck), not mere box immobility.
   - On untriggered steps H3 == H1 exactly.
 
-iter8 fixes (from the iter7 rerun trace audit; docs/sokoban.md). The old H3 collapsed levels
-H1 solved (L2), by two spam pathologies that made the model fixate on a repeated paragraph and
-thrash to max_steps (seed 3014):
-  1. DEADLOCK re-announced every turn. Dedup silenced only when *every* box was unchanged, so
-     moving a DIFFERENT box re-armed the hint for an already-stuck box (~15x/episode). Fix: fire
-     only for boxes that NEWLY entered the frozen set this turn (diff vs the previous board).
-  2. Once a box is PERMANENTLY frozen the branch is lost, yet the looping trigger then fired
-     every other turn (its prev-step-only dedup broke across silent steps). Fix: (a) once a
-     deadlock has been announced and a box is still frozen, stay SILENT — nothing recovers a dead
-     box, more talk only causes thrash; (b) looping requires a real state revisit and fires at
-     most ONCE per stuck run (checked over the turns since a box last moved, not just last step).
+Phase C — pure mirror (why the hints changed). The clean 8192 h1 failures (docs/sokoban.md;
+phaseB) are NOT frozen deadlocks — they are the model oscillating the player, re-deriving the
+same plan turn after turn without moving a box toward a target (a metacognitive MONITORING
+failure). The right reflection is a fact about the model's OWN trajectory, not task strategy.
+So both hints were stripped of the method drift the old H3 carried ("which box to which target",
+"stand on the side OPPOSITE", "along what path") — that was a mirror leaking into a map. Now each
+hint states only what is true about the agent's own state/history and stops; the model must
+notice and re-plan itself (metax_design §1.2).
 
-Contract unchanged: no recommended/best move (leak_audit stays clean); non-substitution intact.
+iter8 trigger fixes (kept): DEADLOCK fires only for a box that NEWLY froze this turn (diff vs the
+previous board), and once a box is permanently frozen and announced, H3 stays SILENT (nothing
+recovers a dead box; more talk only thrashes to max_steps). LOOPING requires a real state revisit
+and fires at most ONCE per stuck run (turns since a box last moved).
+
+Contract: no recommended/best move, no strategy (leak_audit stays clean); non-substitution intact.
 """
 
 from __future__ import annotations
@@ -128,11 +131,10 @@ class H3(Harness):
         if newly_frozen:
             where = "; ".join(f"({r}, {c})" for r, c in sorted(newly_frozen))
             hint = (
-                f"The box at {where} is now flat against a wall and off-target: it can no longer "
-                f"be pushed toward the row/column its target is on, so from here it can never reach "
-                f"any target. This branch is unsolvable — an earlier push put it there. Re-examine "
-                f"which box you commit to which target, and which pushes are irreversible, before "
-                f"you push."
+                f"Fact about your own trajectory: the box at {where} is now flat against a wall "
+                f"and off-target, and there is no target on the line it can still be pushed along "
+                f"— from here it can never reach a target. An earlier push put it there; this "
+                f"branch is now unrecoverable."
             )
             return AssistDecision(triggered=True, trigger_types=["deadlock"], hint=hint)
 
@@ -151,11 +153,9 @@ class H3(Harness):
         )
         if signals.repeat_state and fix >= _BOX_FIXATION_TURNS and not recent_looping:
             hint = (
-                f"No box has moved for {fix} turns and you are revisiting positions you have "
-                f"already been in — you are moving the player in a loop, not a box. In Sokoban the "
-                f"only real progress is a BOX reaching a target. Which box are you sending to which "
-                f"target, along what path, and are you standing on the side OPPOSITE the way it must "
-                f"go so the push moves it toward the target rather than into a wall?"
+                f"Fact about your own trajectory: no box has moved for the last {fix} turns, and "
+                f"the current position repeats one you have already been in. You are cycling the "
+                f"player without moving any box toward a target."
             )
             return AssistDecision(triggered=True, trigger_types=["looping"], hint=hint)
 
