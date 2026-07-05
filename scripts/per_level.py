@@ -14,7 +14,7 @@ def level_of(t):
     st = t.get("steps", [])
     if st and isinstance(st[0].get("info"), dict) and st[0]["info"].get("level") is not None:
         return st[0]["info"]["level"]
-    return t.get("seed", 0) % 3
+    return t.get("seed", 0) % 6  # 6 levels (seed % len(LEVELS))
 
 
 def solved(t):

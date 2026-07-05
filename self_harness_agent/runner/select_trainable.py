@@ -12,17 +12,12 @@ and (3) behaviorally healthy. We apply three sieves, keeping facts only (no acti
     same board (it stumbled onto the answer by circling), which would teach circling.
 
   Sieve 2 — INTERNALIZABLE (distribution gap). The harness footprint on the trajectory
-    must be small, and crucially the footprint differs BY HARNESS TYPE:
-      * contingent / no-scaffold harnesses (h0, h1, h3): footprint = per-step injected
-        nudges -> gate on intervention_rate <= --max-intervention AND hint_char_ratio.
-      * constant-rail harnesses (h2): the footprint is NOT a per-step hint — it is the
-        ALWAYS-ON scaffold baked into the system prompt (the forced <notes> template every
-        turn). intervention_rate is structurally 0 for h2, so the per-step gate misses it
-        entirely. We detect the constant rail via `scaffold_pollution` (the harness forces
-        a notes/scratchpad protocol on every turn) and, by default, DROP those episodes
-        from the SFT set (they are not cleanly strippable). Override with --keep-scaffold
-        to keep them (e.g. for an ablation), but they should not seed the internalization
-        SFT — see docs/insights_and_plan.md §2.2 / §6.
+    must be small: contingent harnesses (h1, h3) inject per-step nudges only when a
+    trigger fires -> gate on intervention_rate <= --max-intervention AND hint_char_ratio
+    <= --max-hint-ratio. (The shared <notes> convention is arm-invariant base I/O that
+    elicits the model's OWN summary — model-authored, the internalization target — so it
+    is not a per-arm footprint and is not gated here. h2's oracle leak is caught earlier by
+    the leak gate, not this sieve. See docs/metax_design.md §2 and docs/sokoban.md.)
 
   Sieve 3 — HEALTH: no-op rate <= --max-noop. Many `state_changed == False` executed steps
     mean the model emitted ineffective actions; even a final success is a dirty path.
@@ -42,11 +37,6 @@ import json
 import os
 
 from ..trace_schema import load_jsonl
-
-# Harnesses that bake an always-on scaffold (forced notes protocol) into every turn. Their
-# pollution lives in the system prompt, not in per-step hints, so the intervention gate can't
-# see it; they are dropped from the SFT set unless --keep-scaffold is passed.
-_CONSTANT_RAIL_HARNESSES = set()  # memory-h2 removed; h2 is now a cheat, gated by leak
 
 
 def _solved(traj: dict) -> bool:
@@ -87,10 +77,6 @@ def _hint_char_ratio(traj: dict) -> float:
     return hint / raw if raw else 0.0
 
 
-def _is_constant_rail(traj: dict) -> bool:
-    return traj.get("harness_id") in _CONSTANT_RAIL_HARNESSES
-
-
 def _sieve_facts(traj: dict) -> dict:
     return {
         "harness_id": traj.get("harness_id"),
@@ -100,7 +86,6 @@ def _sieve_facts(traj: dict) -> dict:
         "noop_rate": round(_noop_rate(traj), 3),
         "intervention_rate": round(_intervention_rate(traj), 3),
         "hint_char_ratio": round(_hint_char_ratio(traj), 4),
-        "constant_rail": _is_constant_rail(traj),
     }
 
 
@@ -118,8 +103,6 @@ def _passes(traj: dict, args) -> tuple[bool, str]:
         return False, "high_intervention"
     if _hint_char_ratio(traj) > args.max_hint_ratio:
         return False, "high_hint_ratio"
-    if _is_constant_rail(traj) and not args.keep_scaffold:
-        return False, "constant_rail_scaffold"
     return True, ""
 
 
@@ -131,16 +114,13 @@ def main():
     p.add_argument("--max-intervention", type=float, default=0.50, help="sieve 2: max per-step intervention rate")
     p.add_argument("--max-hint-ratio", type=float, default=0.05, help="sieve 2: max hint_chars / raw_chars")
     p.add_argument("--max-noop", type=float, default=0.30, help="sieve 3: max no-op (state-unchanged) rate")
-    p.add_argument("--keep-scaffold", action="store_true",
-                   help="keep constant-rail (h2) episodes in the SFT set (default: drop — not cleanly strippable)")
     args = p.parse_args()
     out_dir = args.out_dir or args.in_dir
 
     selection = {
         "in_dir": args.in_dir,
         "thresholds": {"max_revisit": args.max_revisit, "max_intervention": args.max_intervention,
-                       "max_hint_ratio": args.max_hint_ratio, "max_noop": args.max_noop,
-                       "keep_scaffold": args.keep_scaffold},
+                       "max_hint_ratio": args.max_hint_ratio, "max_noop": args.max_noop},
         "by_file": {}, "totals": {},
     }
     sft_selected: list[dict] = []

@@ -213,7 +213,8 @@ class Sokoban(Game):
             reward += SOLVE_BONUS
         self._score += reward
         obs = self.current_observation()
-        return StepResult(obs=obs, reward=reward, terminal=solved, info={"solved": solved})
+        return StepResult(obs=obs, reward=reward, terminal=solved,
+                          info={"solved": solved, "level": self._level_index})
 
     def simulate(self, obs: Observation, action: str) -> Observation:
         walls = {tuple(w) for w in self._walls}  # walls are static for the loaded level

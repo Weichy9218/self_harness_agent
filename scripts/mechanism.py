@@ -13,7 +13,10 @@ def load(c):
 
 
 def lvl(t):
-    return t.get("seed",0) % 3
+    # 6 levels (seed % len(LEVELS)); prefer the level the env now records in step.info.
+    st = t.get("steps", [])
+    lv = st[0].get("info", {}).get("level") if st else None
+    return lv if lv is not None else t.get("seed", 0) % 6
 
 
 def solved(t):

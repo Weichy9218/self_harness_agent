@@ -1,7 +1,10 @@
 # Agent 技术设计文档
 
 > 本文是 `self_harness_agent` 的 agent 架构技术分解。目标读者：需要理解系统骨架、
-> 添加新游戏/新 harness、或设计 SFT 数据流的研究者。
+> 添加新游戏/新 harness、或设计 SFT 数据流的研究者。范式/科学问题见 [`metax_design.md`](metax_design.md)，
+> sokoban 细节见 [`sokoban.md`](sokoban.md)，怎么跑见 [`run.md`](run.md)，训练迁移调研见 [`reference.md`](reference.md)。
+>
+> **最后更新：2026-07-06（Phase A scaffold 修复后：think-strip + notes 通道 + Edit B + LoopConfig）。**
 
 ---
 
@@ -9,14 +12,15 @@
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  Game               游戏环境                              │
+│  Game               游戏环境（纯事实，无 solver）         │
 │  Harness            可换脚手架（观测格式 + 工具 + 镜子）  │
-│  Agent Loop         多轮对话主控循环                      │
+│  Agent Loop         多轮对话主控循环（LoopConfig 驱动）   │
 │  Model              语言模型客户端（或测试桩）            │
 └──────────────────────────────────────────────────────────┘
 ```
 
-接口依赖方向：Agent Loop → Harness + Game + Model。三者互不感知对方。
+接口依赖方向：Agent Loop → Harness + Game + Model。三者互不感知对方。**任务差异落在 Game + Harness + LoopConfig，
+loop 本身完全 game/harness 无关。**
 
 ---
 
@@ -39,16 +43,17 @@ class Game(ABC):
     def current_observation() -> Observation
 ```
 
-**Observation** 的 `state` 字段是 JSON 可序列化的结构（dict/list），直接入轨迹。
-`legal_actions` 是当前可执行子集，可能等于 `action_space`（Wordle），也可能更小（Sokoban）。
+**Observation** 的 `state` 字段是 JSON 可序列化结构（dict/list），直接入轨迹。
+`legal_actions` 是当前可执行子集，可能等于 `action_space`（Wordle / Sokoban 都返回全集，合法性由 env 内部判）。
 
-**simulate 的合约**：纯函数，不改活动状态，只返回假设后果。对于 Sokoban，
-`simulate(obs, "up")` 返回"如果推上"的下一格状态，模型可用它做前瞻；
-对于 Wordle，`simulate` 返回猜测的反馈——依赖秘密词——因此**任何 harness 都不应
-把 Wordle 的 simulate 暴露为工具**（那等价于 oracle 泄漏）。
+**simulate 的合约**：纯函数，不改活动状态，只返回假设后果。对 Sokoban，`simulate(obs,"up")` 返回"如果推上"的下一格状态；
+对 Wordle，simulate 依赖秘密词——因此**任何 harness 都不应把 Wordle 的 simulate 暴露为工具**（等价 oracle 泄漏）。
 
-**禁止**: `test_envs.py` 的 AST 扫描会拒绝 env 文件中出现 `solve/solver/plan/
-planner/bfs/heuristic/search/oracle/teacher/recommend/best/optimal` 等函数名。
+**StepResult.info**：Sokoban 的 `step()` 现在返回 `{"solved", "level"}`（`level` = `seed % len(LEVELS)`，共 6 关，
+供下游按真难度分组，避免再靠 seed 反推）。
+
+**禁止**：`test_envs.py` 的 AST 扫描拒绝 env 文件出现 `solve/solver/plan/planner/bfs/heuristic/search/oracle/teacher/
+recommend/best/optimal` 等函数名。
 
 ---
 
@@ -61,114 +66,121 @@ class Harness(ABC):
     harness_id: str
     exposes_legal_actions: bool
 
-    # 核心职责
     def build_messages(game, obs, history, assist) -> list[dict]
     def assist(game, obs, history, signals) -> AssistDecision
     def available_tools(game, obs) -> list[ToolSpec]
     def call_tool(name, args, game, obs) -> str
-
-    # 解析工具（parse-only，永不替代模型）
-    def parse_action(raw, obs, action_space) -> ParsedAction
-    def extract_notes(raw) -> str | None
+    def parse_action(raw, obs, action_space) -> ParsedAction   # parse-only，永不替代
+    def extract_notes(raw) -> str | None                        # 提取模型 <notes>
     def repair_note(parsed_action, game, obs) -> str
-
-    # 审计面
-    def injected_texts(game, obs, history, assist) -> list[str]
+    def injected_texts(game, obs, history, assist) -> list[str] # 泄漏审计面
 ```
 
-### 2.1 Harness 的四条军规
+### 2.1 四条军规
 
-1. **只给事实，不给建议**。`build_messages` 可以格式化棋盘、列出合法动作、呈现历史；
-   **不得** 注入推荐/最优/排序动作、规划结果、oracle 输出。`leak_audit` 会扫描
-   `injected_texts` 里的违禁词。
+1. **只给事实，不给建议**。`build_messages` 可格式化棋盘、列合法动作、呈现历史；**不得**注入推荐/最优/排序动作、
+   规划结果、oracle。`leak_audit` 扫 `injected_texts` 里的违禁词。
+2. **parse-only，永不替代**。`parse_action` 只提取模型**自己写的**动作 token；提取不到返回 `action=None`，由 loop 终止。
+   Loop 绝不替模型选"合法默认动作"。
+3. **`injected_texts` 只含 harness 自己写的文字**。模型回注的 `<notes>`、历史 assistant 轮必须**排除**——否则泄漏审计
+   会对模型自己的措辞误报。h1/h2/h3 均 override `injected_texts`，把回注的 `<notes>` 排除在外。
+4. **`assist` 决定一次，记录一次**。Loop 每步调一次 `harness.assist()`，结果传给 `build_messages`/`injected_texts` 并入
+   `StepRecord`。Harness 不持有状态。
 
-2. **parse-only，永不替代**。`parse_action` 从模型输出中提取模型**自己写的**动作 token；
-   如果提取不到，返回 `action=None`，由 loop 终止 episode。Loop 绝不替模型选一个"合法默认动作"。
+### 2.2 动作解析（`_extract_action`，Edit B 后）
 
-3. **`injected_texts` 只包含 harness 自己写的文字**。如果 harness 把模型的 `<notes>` 或
-   历史 assistant 回复重新注入 prompt，这些内容必须**排除**在 `injected_texts` 之外——
-   否则泄漏审计会对模型自己的措辞产生误报。
+两条路径，都只取**模型自己写的** token（解析 `</think>` 之后的答案）：
+1. 显式 `Action: <word>`（取最后一个匹配）；
+2. 末行是裸动作 token。
 
-4. **`assist` 决定一次，记录一次**。Loop 每步调用一次 `harness.assist()`，把结果传给
-   `build_messages` 和 `injected_texts`，并记入 `StepRecord`。Harness 不持有状态。
+**均失败 → `action=None, source="invalid"`**（Edit B：删掉了旧的"从散文捞方向词"prose-salvage 分支——它在模型没写动作时
+替模型捏造动作，破坏非替代不变量，是两个游戏 ~54% 伪动作的来源）。`ParsedAction.source ∈ {model, parse_repair(legacy), invalid}`；
+**`parse_repair` 现在不再产生**，仅出现在 Edit B 之前的历史数据里（`leak_audit`/`metrics` 仍接受它以便重审旧数据）。
 
-### 2.2 当前 Harness 档位
+> 输出协议目前是 `Action: <action>` + `<notes>...</notes>`。迁移到 RAGEN 训练时会统一到结构化 `<think>/<answer>`（见 §10）。
 
-| ID   | 游戏    | 角色                                        |
-|------|---------|---------------------------------------------|
-| h1   | Sokoban | 事实基线（π₀）：棋盘 + 坐标 + 合法动作      |
-| h2   | Sokoban | Oracle 作弊负例（注入 solver 答案，leak 标红）|
-| h3   | Sokoban | 元认知镜子（死锁 / 循环触发，稀疏、去重）   |
-| h3r  | Sokoban | h3 的随机消融（去相关触发 + 通用文本）       |
-| wh1  | Wordle  | 事实基线（π₀）：猜测历史 + 反馈 + 约束摘要  |
+### 2.3 当前 Harness 档位
+
+| ID   | 游戏    | 角色                                                        |
+|------|---------|------------------------------------------------------------|
+| h1   | Sokoban | 事实基线（π₀）：棋盘 + 坐标 + 合法动作 + 历史（通用规则在此）|
+| h2   | Sokoban | **Oracle 作弊负例**（BFS solver 注入 `Recommended action`，leak 标红→不可训）——definitive，非 notes-rail |
+| h3   | Sokoban | 元认知镜子（死锁/循环触发，稀疏、去重）。**现文本仍带方法漂移，Phase C 收敛为纯自身状态镜子** |
+| h3r  | Sokoban | h3 的 yoked 消融（同触发时机 + 通用非诊断文本）             |
+| wh1  | Wordle  | 事实基线（π₀）。**已去词表 dump**（避免枚举，见 §9）；wordle 整体待重设计，暂停跑 |
+
+**共享输出协议**（`_OUTPUT_PROTOCOL` in `h1.py`）：效率提示（"别循环思考、在预算内 commit"）+ `Action:` 格式 + `<notes>` 约定。
+**静态、arm-invariant**（h1/h2/h3 同款）→ 不差异化臂，不构成镜子，不能解释任何 h3-vs-h1 差异。
 
 ---
 
 ## 3. 每轮三阶段：Think → Tool → Act
 
 ```
-用户消息（harness 构建，含可选 hint）
+用户消息（harness 构建：棋盘事实 + 可选镜子 hint + 模型上一轮回注的 <notes>）
          │
          ▼
-┌────────────────────────────────┐
-│  Phase 1: Think                │  model.generate() → raw (含 <think>…</think>)
-│  Phase 2: Tool（可选，≤4轮）   │  if "Tool: name(args)" in raw：
-│    ├─ harness.call_tool(...)   │    执行，结果追加为 user turn
-│    └─ model.generate() 再次   │    model regenerates
-│  Phase 3: Act                  │  parse_action(raw) → action token
-└────────────────────────────────┘
+  Phase 1: Think   model.generate() → raw（含 <think>…</think>）
+  Phase 2: Tool    若 "Tool: name(args)"：执行 → 结果追加为 user 轮 → 再 generate（≤ max_tool_rounds）
+  Phase 3: Act     parse_action(raw) → 动作 token
          │
-         ├── 解析成功 → game.step(action) → 新观测
-         └── 解析失败 → reprompt（最多 max_reprompts 次，只修格式）
-                        → 仍失败 → episode 终止，failure_reason="unresolved_action"
+         ├── 解析成功 → game.step → 新观测
+         └── 解析失败 → reprompt（≤ max_reprompts，只修格式）→ 仍失败 → 终止 unresolved_action
 ```
 
-**工具格式**：模型在 `</think>` 之后的答案里写一行：
-```
-Tool: simulate(up)
-```
-Loop 用正则 `Tool\s*:\s*(\w+)\s*\(([^)]*)\)` 提取，调用 `harness.call_tool(name, args, ...)`，
-把返回文本以 `[Tool: simulate]\n<result>` 追加为 user turn，然后模型重新 generate。
-
-**工具 vs. reprompt**：工具轮发生在 Phase 2，reprompt 发生在 Phase 3。两者不混用——
-reprompt 只修格式错误，不再触发工具。
+Sokoban 的 h1/h2/h3/h3r 均不暴露工具 → 走 Think→Act 快速路径，`tool_calls` 恒空（正确行为）。
 
 ---
 
 ## 4. 多轮对话管理（`agent_loop.py`）
 
-### 4.1 对话结构
+### 4.1 对话结构与 think-strip（Phase A 关键）
 
 ```
 conversation = [system, user₁, assistant₁, user₂, assistant₂, ...]
 ```
 
 - **系统消息**：首步由 `harness.build_messages()` 返回，loop 只追加一次。
-- **每步 user 消息**：`_latest_user_message(built)` 取 `build_messages` 返回列表中最后一条
-  role=="user" 的消息，追加到对话尾。
-- **每步 assistant 消息**：`model.generate(conversation)` 的返回值直接追加。
-- **工具结果**：以 role=="user" 的消息追加（`[Tool: name]\n<result>`）。
+- **每步 user 消息**：`_latest_user_message(built)` 取最后一条 role=="user"，追加到尾。
+- **每步 assistant 消息**：`model.generate()` 的返回值——但**先剥 think 再存**（`_carry_content`）。
 
-Harness 的系统提示每步都会"重建"（call `build_messages`），但 loop 只在首步时用完整列表
-初始化对话，后续步骤只追加最新 user 消息，保持系统消息唯一。
+**think-strip（`_strip_think`）**：这个 reasoning 模型每轮输出 `推理…</think>答案`（chat template 吃掉了开 `<think>`，
+只剩闭 tag）。`_strip_think` 按**最后一个 `</think>` 切**，只把答案（`Action:` + `<notes>`）存入 `conversation`；
+**完整 raw（含 think）仍存进 `StepRecord.raw_output`**（训练数据不丢）。截断（无 `</think>`）→ 剥成空 → 存占位符。
+理由：不剥的话 8192 token 每轮 ~18k 字符会挤爆 40k context、且模型照自己啰嗦的历史继续啰嗦（实测剥后 `</think>` 闭合
+0.80→0.96）。这是 reasoning 模型多轮的标准做法。
 
-### 4.2 上下文预算与截断
+### 4.2 notes 自述通道（Phase A：从死代码接通）
+
+跨轮记忆**不靠 think**（已剥），靠模型自己写的紧凑 `<notes>`：
+- 每轮 `harness.extract_notes(raw)` 提取 `<notes>…</notes>`；loop 维护 `carried_notes`（模型没写则保留上一次的）；
+- 存进 `history[-1]["notes"]` 与 `StepRecord.notes`；
+- 下一轮 harness `build_messages` 经 `_carried_notes_line` 把它回注到 user 轮**开头**，作为"你上一轮的记忆"；
+- 因为是**模型自有 token**，harness 的 `injected_texts` override 把它**排除**出泄漏审计面（军规 3）。
+
+> 旧代码里这条通道是死的（`history` 恒 `notes=None`、`extract_notes` 从没被调用）。Phase A 接通。
+
+### 4.3 LoopConfig（把预算/策略从 loop 里抽出）
 
 ```python
-_CTX_CHAR_BUDGET = 40_000   # ≈ 10k tokens，在 16k 窗口下留出输出空间
+@dataclass
+class LoopConfig:
+    ctx_char_budget: int = 40_000
+    keep_recent_turns: int = 8      # 保留最近 N 轮（剥 think 后每轮才几百字符）
+    max_tool_rounds: int = 4
+    max_reprompts: int = 2
+    strip_think: bool = True
+    carry_notes: bool = True
 ```
 
-`_truncate(conversation)` 策略：保留 system + 最近能放进预算的若干轮，丢弃最旧的轮次。
-理由：当前棋盘已经在最新 user 消息里重新呈现，丢旧轮不会隐藏活动状态。
+`run_episode(game, harness, model, seed, max_steps, cfg)`；`run_real` 把 cfg 写进 `run_meta.json`。
+`_truncate` = system + 最近 `keep_recent_turns` 轮 + char 预算兜底（当前棋盘每轮重呈现，丢旧轮不隐藏活动状态）。
+**`--max-tokens` 默认 8192**（这个模型 think 常要 ~800–4000 token；1024/4096 会在 L4/L5 截断，见 `sokoban.md`）。
 
-### 4.3 状态哈希与 StepSignals
+### 4.4 状态哈希与 StepSignals
 
-`_state_hash(obs)` 对 `obs.state` 做 SHA1 前 12 位，用于：
-- 检测循环（`repeat_state`）
-- 追踪 `state_changed`（上一步是否真的改变了状态）
-
-`_signals_from_history(history, cur_hash)` 从历史记录计算 `StepSignals`，传给
-`harness.assist()`。这是事实，不是建议。
+`_state_hash(obs)` = `obs.state` 的 SHA1 前 12 位，用于循环检测（`repeat_state`）与 `state_changed`。
+`_signals_from_history` 从历史算 `StepSignals`（连续无进度步数、重访、上轮输出长度）传给 `harness.assist()`。全是事实，非建议。
 
 ---
 
@@ -177,148 +189,95 @@ _CTX_CHAR_BUDGET = 40_000   # ≈ 10k tokens，在 16k 窗口下留出输出空�
 ```python
 @dataclass
 class ToolSpec:
-    name: str          # 小写标识符，与模型输出匹配
-    description: str   # 出现在系统提示里，告知模型可以调什么
-    arg_hint: str = "" # 参数说明，如 "one action from the action space"
+    name: str; description: str; arg_hint: str = ""
 ```
 
-一个 harness 若想暴露工具，重写：
-```python
-def available_tools(self, game, obs) -> list[ToolSpec]:
-    return [ToolSpec("simulate", "Look ahead: what happens if I take this action?",
-                     arg_hint="one action from the action space")]
-
-def call_tool(self, name, args, game, obs) -> str:
-    if name == "simulate":
-        result_obs = game.simulate(obs, args.strip())
-        return game.render_text(result_obs)
-    raise ValueError(f"unknown tool: {name}")
-```
-
-**默认**：`available_tools()` 返回 `[]`，`call_tool()` 抛 `ValueError`。
-不暴露工具的 harness（所有现有 Sokoban/Wordle harness）行为与重构前完全一致。
-
-**反 oracle 约束**：工具返回的文本必须通过 `injected_texts` 的泄漏审计（或工具结果单独审计）。
-工具不得返回推荐动作、排序、或依赖秘密信息的内容（如 Wordle 的 simulate 结果）。
+重写 `available_tools()` + `call_tool()` 暴露工具。**默认无工具**（所有现有 Sokoban/Wordle harness）。
+**反 oracle 约束**：工具返回文本须过泄漏审计，不得返回推荐/排序/依赖秘密的内容（如 Wordle 的 simulate）。
 
 ---
 
 ## 6. 非替代不变量
 
-这是整个系统最核心的研究约束：
+> **Loop 绝对不会替模型选一个合法动作。** 模型 `max_reprompts` 次仍没输出合法动作 → episode 立即终止。
 
-> **Loop 绝对不会替模型选一个合法动作。**
-> 如果模型在 `max_reprompts` 次重试后仍然没有输出合法动作，episode 立即终止。
-
-实现保证：
-- `parse_action` 从 raw 提取 token，不存在时返回 `action=None`。
-- Loop 在 `legal_ok=False` 时：`executed_action=None`，`action_source="invalid"`，
-  `traj.invalid_action_count += 1`，`failure_reason="unresolved_action"`，break。
-- `leak_audit.py` 二次核查：`all_model_authored` 要求每个 `executed_action != None`
-  的步骤的 `action_source in {"model", "parse_repair"}`；若不符，
-  `eligible_for_rl = False`。
-
-**为什么重要**：如果 loop 替代，被替代的动作就不是"模型决策"——用它训练 SFT 会教错的东西。
+实现保证：`parse_action` 取不到 token 返回 `action=None`；loop 在 `legal_ok=False` 时 `executed_action=None`、
+`action_source="invalid"`、`failure_reason="unresolved_action"`、break。`leak_audit` 二次核查：
+`all_model_authored` 要求每个 `executed_action != None` 的步 `action_source ∈ {model, parse_repair}`，否则 `eligible_for_rl=False`。
+**为什么重要**：被替代的动作不是"模型决策"，用它训 SFT 教错东西。**Edit B 进一步堵死了 prose-salvage 这个隐性替代面。**
 
 ---
 
-## 7. 轨迹记录与 SFT 筛选（`trace_schema.py`）
+## 7. 轨迹记录与 SFT 筛选
 
-### 7.1 StepRecord 关键字段
+### 7.1 StepRecord 关键字段（`trace_schema.py`）
 
-| 字段              | 含义                                                          |
-|-------------------|---------------------------------------------------------------|
-| `messages`        | 本步决策时的完整对话（含工具轮）                              |
-| `injected_texts`  | harness 自己写的文字（泄漏审计面）                           |
-| `raw_output`      | 模型最终输出（Phase 3 后）                                    |
-| `parsed_action`   | 从 raw 提取的 token（None=未能提取）                         |
-| `action_source`   | "model" / "parse_repair" / "invalid"                         |
-| `executed_action` | 实际执行的动作（None=步骤终止）                              |
-| `tool_calls`      | `[{tool, args, result}, ...]` 本步工具调用记录                |
-| `harness_triggered` | H3 是否在本步触发了镜子                                    |
-| `trigger_types`   | `["deadlock"]` / `["looping"]` / `[]`                        |
-| `state_hash`      | 本步状态哈希（循环检测）                                     |
-| `state_changed`   | 本步执行动作后状态是否改变                                   |
+| 字段 | 含义 |
+|---|---|
+| `messages` | 本步决策时的完整对话（assistant 轮已剥 think；含回注的 notes）|
+| `injected_texts` | harness 自己写的文字（泄漏审计面，**不含**回注 notes）|
+| `raw_output` | 模型最终输出（**含完整 think**，训练用）|
+| `parsed_action` / `action_source` / `executed_action` | 动作与来源（model / parse_repair(legacy) / invalid）|
+| `notes` | 本步模型写的 `<notes>`（None=没写）|
+| `tool_calls` | `[{tool,args,result}]` |
+| `harness_triggered` / `trigger_types` / `hint_text` / `hint_chars` | 镜子触发 provenance |
+| `state_hash` / `state_changed` | 循环检测 / 真状态改变 |
 
-### 7.2 Trajectory 级别字段
+Trajectory 级：`eligible_for_rl` / `eligible_for_sft` / `leak_hits` / `action_source`(episode 级) / `failure_reason`。
 
-| 字段                 | 来源          | 含义                                 |
-|----------------------|---------------|--------------------------------------|
-| `eligible_for_rl`    | leak_audit    | 无泄漏 + 全部 model-authored          |
-| `eligible_for_sft`   | leak_audit    | 同 rl（SFT 候选，下游再过质量筛选）  |
-| `leak_hits`          | leak_audit    | 违禁词命中列表（空=干净）             |
-| `action_source`      | leak_audit    | "model" / "contaminated"（episode级）|
-| `failure_reason`     | loop          | None / "max_steps" / "unresolved_action" |
-
-### 7.3 SFT 数据流（当前设计）
+### 7.2 审计与筛选管线
 
 ```
 run_episode() → Trajectory
-    └─ audit_trajectory() 标注 eligible_for_sft
-        └─ select_trainable.py 过滤 eligible_for_sft=True 的轨迹
-            └─ 下游：按 reward/consistency% 等指标二次筛选
-                └─ 生成 SFT (input, output) pairs
+  └─ leak_audit.audit_trajectory()  标 eligible_for_*（扫 injected_texts + 校验 model-authored）
+      └─ runner/select_trainable.py  三筛（QUALITY 成功不绕圈 / INTERNALIZABLE 小 footprint / HEALTH 少 no-op）
+          └─ scripts/metacog_report.py  AER/STR/CR/SCR 觉察指标（词法代理，未来升 LLM-judge）
 ```
 
-SFT positive 来自 h3 触发后模型**自生成**（不是 echo）的纠错片段：
-`harness_triggered=True` + `state_changed=True` + `trigger_types=["deadlock"/"looping"]`
-+ 模型 raw_output 中引用了历史状态（AER/CR 指标验证）。
+**三筛**（`select_trainable`）：sieve1 成功且 revisit-rate 低；sieve2 intervention_rate + hint_char_ratio 小（内化距离小）；
+sieve3 no-op 率低。共享 `<notes>` 是 arm-invariant 基座 I/O、model-authored 内化目标，**不计入 footprint**（无 constant-rail 臂；
+旧 memory-h2 constant-rail 逻辑已删）。SFT 正样本 = h3 触发后模型**自生成**的纠错片段（`harness_triggered=True` +
+`state_changed=True` + 引用历史状态），非 echo（CR 低）。
 
 ---
 
-## 8. 添加新游戏的 Checklist
+## 8. 添加新游戏 Checklist
 
-1. **实现 `games/<game>.py`**，继承 `Game`，实现全部 abstract 方法。
-   - `simulate()` 纯函数：不改 `self` 状态，跳过随机事件。
-   - 函数名不含 AST 禁用词（见 `test_envs.py::test_no_solver_code_in_envs`）。
-
-2. **注册到 `games/registry.py`**：
-   ```python
-   _REGISTRY["mygame"] = MyGame
-   _DEFAULT_HARNESS["mygame"] = "mh1"
-   ```
-
-3. **实现 `harness/h1_<game>.py`**（事实基线）。
-   - 系统提示说明游戏规则和输出格式。
-   - user 消息包含 `Currently legal actions: ...`（stub model 需要这一行）。
-   - `injected_texts` 默认实现：`build_messages` 的所有 message content。
-
-4. **注册 harness** 到 `harness/registry.py`。
-
-5. **更新 `test_harness_nonsub.py`** 的 `CLEAN_PAIRS` 加入新 game-harness 对。
-
-6. **验证**：`pytest -x -q` 全绿（至少 test_envs + test_agent_loop + test_harness_nonsub）。
+1. `games/<game>.py` 继承 `Game`，实现全部 abstract 方法；`simulate` 纯函数；函数名不含 AST 禁用词。
+2. 注册 `games/registry.py`：`_REGISTRY[name]=Cls`、`_DEFAULT_HARNESS[name]="<h1>"`。
+3. `harness/h1_<game>.py`（事实基线）：system 说明规则 + 复用 `_OUTPUT_PROTOCOL`；user 含 `Currently legal actions:`；
+   override `injected_texts` 排除回注 notes。
+4. 注册 `harness/registry.py`。
+5. `test_harness_nonsub.py` 的 `CLEAN_PAIRS` 加新对。
+6. `pytest -x -q` 全绿。
 
 ---
 
-## 9. Wordle 为什么是第二个游戏
+## 9. Wordle（第二载体，暂停）
 
-### 与 Sokoban 的互补性
-
-| 维度               | Sokoban                                | Wordle                               |
-|--------------------|----------------------------------------|--------------------------------------|
-| 动作可逆性         | **不可逆**（推错=永久死局）             | **可逆**（每猜相互独立）             |
-| 失败主因           | 空间规划/前瞻能力（能力瓶颈）          | **不整合反馈**（元认知 A/B 失败）    |
-| 镜子落点           | 死锁事实 / 循环事实                    | 用了已知为灰色的字母 / 违反绿色约束  |
-| 真进度指标         | 箱在动（稀有，难度带才有信号）         | `consistency%`（每步可测）           |
-| 动作空间           | 小（4 方向）                           | 中（~300 词，闭合词表）               |
-
-### Wordle 的元认知 primitive
-
-- **Primitive A（建约束模型）**：每条反馈约束秘密词。模型应持续维护"哪些字母已确认/排除/位置已知"。
-- **Primitive B（监控校正）**：本次猜测必须满足全部已知约束。猜了含已知灰色字母的词 = B 失败。
-- **Primitive C（预算）**：6 次猜测，越晚越应该精准。
-
-### H3_Wordle 镜子（待实现，设计草案）
-
-触发条件（稀疏，只在关键失误时）：
-- `inconsistent`：模型猜了含已知灰色字母、或违反已知绿色位置的词 → 反射
-  "你这一猜中的 X 字母在第 k 次猜测（…→ X[X]）中已被排除，你没有在用已知信息"。
-- `repeat`：重复了已猜过的词 → 反射"这一猜和第 k 次完全相同，不带来新信息"。
-
-`consistency%`（每步：本次猜测是否与全部已知反馈一致）是 Wordle 的关键真进度指标，
-对应 Sokoban 的 `state_changed`。镜子应该把它从低拉高（h3 > h1），且 h3 > h3r（内容有效）。
+与 Sokoban 互补：动作**可逆**、失败主因是**不整合反馈**（元认知 A/B 失败而非空间能力）、真进度 = `consistency%`。
+`wh1` 已去词表 dump（旧版每轮 dump ~380 词 → 模型枚举、陷重复循环 "SLUPE"×30 → 82% 伪动作）。**但去词表后模型不知合法词→
+造词→仍重复循环**：需 scaffold 重设计（`repetition_penalty` 破循环 + 如何传达闭合词表不诱导枚举），修好再谈 wh1 基线与 wh3。
+当前**聚焦 sokoban**。
 
 ---
 
-*最后更新：2026-07-03，iter5 之后的架构状态。*
+## 10. 训练迁移计划（deferred，现在不做，只记录）
+
+调研见 `reference.md`。当前处于**轨迹采集/科学验证**阶段（Phase B/C/D），loop 用本仓库自己的。**到训练阶段**再迁移到
+RAGEN（薄 rollout）+ verl（PPO/GRPO），一次性对齐：
+
+**迁移时采纳（别人做得更好）**：
+- 结构化 `<think>/<answer>` 输出协议（`action_sep`），弃 `_extract_action` 的 bare-token/prose 解析（脆弱，与 wordle 伪动作旧账同源）。
+- 训练用 token+`response_mask` 由 **verl 逐 span 累加**（模型段=1，tool/观测/hint/失败 reprompt 段=0），优于 RAGEN parity mask
+  （数 `<|im_start|>` 奇偶，会把废弃/工具轮误标可训）。mask 在 harness→RAGEN 的 memory 适配层按 span 产。
+- 训练前跑 `tokenization_sanity_check`（整段 vs 逐轮 diff）；SFT 用 TRL `assistant_only_loss` 并保留其静默失败守卫。
+- env 改造成 RAGEN `BaseDiscreteActionEnv`（`info` 补 `action_is_effective/valid/success` + `action_lookup`）；provenance 塞
+  RAGEN history → **单份** select_trainable 读 RAGEN jsonl；argparse → hydra YAML；async 单轮 + KV cache（别自研 threadpool）。
+
+**迁移时必须保留（我们的差异化，别在移植中弄丢）**：
+- 非替代不变量、逐动作 provenance（`action_source`）、`leak_audit` + `injected_texts` 只扫 harness 文本、
+  INTERNALIZABLE 三筛、**notes=模型自有跨轮记忆**、think-strip、`run_meta.json`（git commit/dirty/diff + config）。
+
+**关键坑（reference §5）**：val `group_size=1`；`rollout_filter` 会静默清空 batch 触发早停；env `reset(seed)` 必须决定性；
+上下文按轮截断保护 system、`response_length` 与 `max_model_len` 一起调大（token 饥饿源）。
